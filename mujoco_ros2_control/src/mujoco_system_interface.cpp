@@ -277,6 +277,35 @@ std::vector<std::string> get_interfaces_in_order(const std::vector<std::string>&
   return ordered_interfaces;
 }
 
+/**
+ * @brief Disables every control mode of the actuator, then enables the one matching interface_type, if any.
+ * Position and velocity go through the actuator's PID when it has one.
+ */
+void set_actuator_control_mode(MuJoCoActuatorData& actuator, const std::string& interface_type)
+{
+  actuator.is_position_control_enabled = false;
+  actuator.is_velocity_control_enabled = false;
+  actuator.is_effort_control_enabled = false;
+  actuator.is_position_pid_control_enabled = false;
+  actuator.is_velocity_pid_control_enabled = false;
+
+  if (interface_type == hardware_interface::HW_IF_POSITION)
+  {
+    actuator.is_position_control_enabled = (actuator.pos_pid == nullptr);
+    actuator.is_position_pid_control_enabled = (actuator.pos_pid != nullptr);
+  }
+  else if (interface_type == hardware_interface::HW_IF_VELOCITY)
+  {
+    actuator.is_velocity_control_enabled = (actuator.vel_pid == nullptr);
+    actuator.is_velocity_pid_control_enabled = (actuator.vel_pid != nullptr);
+  }
+  else if (interface_type == hardware_interface::HW_IF_EFFORT || interface_type == hardware_interface::HW_IF_TORQUE ||
+           interface_type == hardware_interface::HW_IF_FORCE)
+  {
+    actuator.is_effort_control_enabled = true;
+  }
+}
+
 MujocoSystemInterface::MujocoSystemInterface() = default;
 
 MujocoSystemInterface::~MujocoSystemInterface()
@@ -402,6 +431,9 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
 
   // Check for headless mode
   const bool headless = hardware_interface::parse_bool(get_hardware_parameter("headless").value_or("false"));
+
+  export_transmission_actuators_ =
+      hardware_interface::parse_bool(get_hardware_parameter_or("export_transmission_actuators", "false"));
 
   const std::string mujoco_model_topic = get_hardware_parameter_or("mujoco_model_topic", "/mujoco_robot_description");
 
@@ -573,6 +605,16 @@ std::vector<MujocoSystemInterface::InterfaceBinding> MujocoSystemInterface::coll
         }
       }
     }
+  }
+
+  // Exported transmission actuators
+  for (auto* actuator : exported_actuators_)
+  {
+    bindings.push_back(
+        { actuator->joint_name, hardware_interface::HW_IF_POSITION, &actuator->position_interface.state_ });
+    bindings.push_back(
+        { actuator->joint_name, hardware_interface::HW_IF_VELOCITY, &actuator->velocity_interface.state_ });
+    bindings.push_back({ actuator->joint_name, hardware_interface::HW_IF_EFFORT, &actuator->effort_interface.state_ });
   }
 
   // Add state interfaces for fts sensors
@@ -801,6 +843,44 @@ std::vector<MujocoSystemInterface::InterfaceBinding> MujocoSystemInterface::coll
     }
   }
 
+  // Exported transmission actuators, last: write() hands their commands back from first_actuator_command_binding_ on.
+  // Same rules as for a joint driving the actuator (see register_urdf_joints()); a plugin actuator gets none, as the
+  // meaning of its single ctrl input is only known from the interface its joint declares.
+  first_actuator_command_binding_ = bindings.size();
+  for (auto* actuator : exported_actuators_)
+  {
+    const auto add = [&](const char* interface_name, InterfaceData& data) {
+      bindings.push_back({ actuator->joint_name, interface_name, &data.command_ });
+    };
+    switch (actuator->actuator_type)
+    {
+      case ActuatorType::POSITION:
+        add(hardware_interface::HW_IF_POSITION, actuator->position_interface);
+        break;
+      case ActuatorType::VELOCITY:
+        if (actuator->has_pos_pid)
+        {
+          add(hardware_interface::HW_IF_POSITION, actuator->position_interface);
+        }
+        add(hardware_interface::HW_IF_VELOCITY, actuator->velocity_interface);
+        break;
+      case ActuatorType::MOTOR:
+      case ActuatorType::CUSTOM:
+        if (actuator->has_pos_pid)
+        {
+          add(hardware_interface::HW_IF_POSITION, actuator->position_interface);
+        }
+        if (actuator->has_vel_pid)
+        {
+          add(hardware_interface::HW_IF_VELOCITY, actuator->velocity_interface);
+        }
+        add(hardware_interface::HW_IF_EFFORT, actuator->effort_interface);
+        break;
+      default:
+        break;
+    }
+  }
+
   return bindings;
 }
 
@@ -911,6 +991,86 @@ MujocoSystemInterface::on_deactivate(const rclcpp_lifecycle::State& /*previous_s
 }
 
 hardware_interface::return_type
+MujocoSystemInterface::prepare_command_mode_switch(const std::vector<std::string>& start_interfaces,
+                                                   const std::vector<std::string>& stop_interfaces)
+{
+  if (!export_transmission_actuators_)
+  {
+    return hardware_interface::return_type::OK;
+  }
+
+  // Joints and actuators that will be commanded once the switch is done
+  std::set<std::string> claimed_interfaces = claimed_command_interfaces_;
+  for (const auto& interface : stop_interfaces)
+  {
+    claimed_interfaces.erase(interface);
+  }
+  claimed_interfaces.insert(start_interfaces.begin(), start_interfaces.end());
+  std::set<std::string> claimed;
+  for (const auto& interface : claimed_interfaces)
+  {
+    claimed.insert(interface.substr(0, interface.rfind('/')));
+  }
+
+  for (const auto& interface : start_interfaces)
+  {
+    const std::string resource = interface.substr(0, interface.rfind('/'));
+    for (const auto& transmission : get_hardware_info().transmissions)
+    {
+      const bool is_joint =
+          std::any_of(transmission.joints.begin(), transmission.joints.end(),
+                      [&resource](const hardware_interface::JointInfo& joint) { return joint.name == resource; });
+      const bool is_actuator = std::any_of(transmission.actuators.begin(), transmission.actuators.end(),
+                                           [&resource](const hardware_interface::ActuatorInfo& actuator) {
+                                             return actuator.name == resource && !is_read_only(actuator);
+                                           });
+
+      if (is_joint)
+      {
+        for (const auto& actuator : transmission.actuators)
+        {
+          if (!is_read_only(actuator) && claimed.count(actuator.name) > 0)
+          {
+            RCLCPP_ERROR(get_logger(),
+                         "Cannot command '%s' while actuator '%s' is commanded directly: transmission '%s' would "
+                         "override it.",
+                         interface.c_str(), actuator.name.c_str(), transmission.name.c_str());
+            return hardware_interface::return_type::ERROR;
+          }
+        }
+        for (const auto& joint : transmission.joints)
+        {
+          if (claimed.count(joint.name) == 0)
+          {
+            RCLCPP_ERROR(get_logger(),
+                         "Cannot command '%s' without joint '%s': transmission '%s' needs a command for every joint, "
+                         "it maps a missing one to NaN.",
+                         interface.c_str(), joint.name.c_str(), transmission.name.c_str());
+            return hardware_interface::return_type::ERROR;
+          }
+        }
+      }
+      else if (is_actuator)
+      {
+        for (const auto& joint : transmission.joints)
+        {
+          if (claimed.count(joint.name) > 0)
+          {
+            RCLCPP_ERROR(get_logger(),
+                         "Cannot command '%s' directly while joint '%s' is commanded through transmission '%s', "
+                         "which would override it.",
+                         interface.c_str(), joint.name.c_str(), transmission.name.c_str());
+            return hardware_interface::return_type::ERROR;
+          }
+        }
+      }
+    }
+  }
+
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type
 MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string>& start_interfaces,
                                                    const std::vector<std::string>& stop_interfaces)
 {
@@ -931,6 +1091,18 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
 
     if (joint_it == urdf_joint_data_.end())
     {
+      // An exported transmission actuator commanded directly
+      auto exported_it = std::find_if(exported_actuators_.begin(), exported_actuators_.end(),
+                                      [&joint_name](const MuJoCoActuatorData* actuator) {
+                                        return actuator->joint_name == joint_name;
+                                      });
+      if (exported_it != exported_actuators_.end())
+      {
+        set_actuator_control_mode(**exported_it, enabled ? interface_type : "");
+        RCLCPP_INFO(get_logger(), "Actuator %s: %s control %s", joint_name.c_str(), interface_type.c_str(),
+                    enabled ? "enabled" : "disabled");
+        return;
+      }
       RCLCPP_WARN(get_logger(), "Joint %s not found in urdf_joint_data_", joint_name.c_str());
       return;
     }
@@ -971,11 +1143,7 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
     joint_it->is_effort_control_enabled = false;
     for (auto* actuator_it : actuators)
     {
-      actuator_it->is_position_control_enabled = false;
-      actuator_it->is_velocity_control_enabled = false;
-      actuator_it->is_effort_control_enabled = false;
-      actuator_it->is_position_pid_control_enabled = false;
-      actuator_it->is_velocity_pid_control_enabled = false;
+      set_actuator_control_mode(*actuator_it, enabled ? interface_type : "");
     }
 
     if (!enabled)
@@ -986,31 +1154,17 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
 
     if (interface_type == hardware_interface::HW_IF_POSITION)
     {
-      for (auto* actuator_it : actuators)
-      {
-        actuator_it->is_position_control_enabled = (actuator_it->pos_pid == nullptr);
-        actuator_it->is_position_pid_control_enabled = (actuator_it->pos_pid != nullptr);
-      }
       joint_it->is_position_control_enabled = true;
       RCLCPP_INFO(get_logger(), "Joint %s: position control enabled (velocity, effort disabled)", joint_name.c_str());
     }
     else if (interface_type == hardware_interface::HW_IF_VELOCITY)
     {
-      for (auto* actuator_it : actuators)
-      {
-        actuator_it->is_velocity_control_enabled = (actuator_it->vel_pid == nullptr);
-        actuator_it->is_velocity_pid_control_enabled = (actuator_it->vel_pid != nullptr);
-      }
       joint_it->is_velocity_control_enabled = true;
       RCLCPP_INFO(get_logger(), "Joint %s: velocity control enabled (position, effort disabled)", joint_name.c_str());
     }
     else if (interface_type == hardware_interface::HW_IF_EFFORT || interface_type == hardware_interface::HW_IF_TORQUE ||
              interface_type == hardware_interface::HW_IF_FORCE)
     {
-      for (auto* actuator_it : actuators)
-      {
-        actuator_it->is_effort_control_enabled = true;
-      }
       joint_it->is_effort_control_enabled = true;
       RCLCPP_INFO(get_logger(), "Joint %s: %s control enabled (position, velocity disabled)", joint_name.c_str(),
                   interface_type.c_str());
@@ -1027,6 +1181,16 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
   for (const auto& interface : start_interfaces)
   {
     update_joint_interface(interface, true);
+  }
+
+  // Only prepare_command_mode_switch() reads it, with export_transmission_actuators
+  if (export_transmission_actuators_)
+  {
+    for (const auto& interface : stop_interfaces)
+    {
+      claimed_command_interfaces_.erase(interface);
+    }
+    claimed_command_interfaces_.insert(start_interfaces.begin(), start_interfaces.end());
   }
 
   return hardware_interface::return_type::OK;
@@ -1232,7 +1396,16 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     }
   }
 
-  joint_command_to_actuator_command();
+  joint_command_to_actuator_command(export_transmission_actuators_);
+#if !ROS_DISTRO_HUMBLE
+  // Unlike the joint commands, the exported actuator commands are also written by the transmissions. Hand them back
+  // to the command interfaces, so a controller taking an actuator over from its joints starts from the command the
+  // actuator currently gets, not from a stale one.
+  for (std::size_t i = first_actuator_command_binding_; i < command_bindings_.size(); ++i)
+  {
+    std::ignore = command_bindings_[i].handle->set_value(*command_bindings_[i].value, false);
+  }
+#endif
 
   // portable lambda function to compute pid command using either function name for the correct distro
   auto pid_compute_command = [](auto& pid, const auto& error, const auto& period_t) -> double {
@@ -1332,8 +1505,16 @@ void MujocoSystemInterface::actuator_state_to_joint_state()
                 [](auto& joint_interface) { joint_interface.copy_state_from_transmission(); });
 }
 
-void MujocoSystemInterface::joint_command_to_actuator_command()
+void MujocoSystemInterface::joint_command_to_actuator_command(bool claimed_commands_only)
 {
+  if (claimed_commands_only)
+  {
+    // The passthrough still holds the state from read(). Whatever the transmissions don't write below stays NaN, and
+    // that actuator keeps its own command.
+    std::for_each(mujoco_actuator_data_.begin(), mujoco_actuator_data_.end(),
+                  [](auto& actuator_interface) { actuator_interface.clear_transmission(); });
+  }
+
   // Seed the passthrough from the direct name match, same as actuator_state_to_joint_state(), so both
   // directions apply it before the transmission step below overwrites it.
   for_each_matched_joint_actuator(urdf_joint_data_, mujoco_actuator_data_, [](auto& joint, auto& actuator_interface) {
@@ -1347,8 +1528,10 @@ void MujocoSystemInterface::joint_command_to_actuator_command()
   });
 
   // Use transmission to transform joint command to actuator space
-  std::for_each(urdf_joint_data_.begin(), urdf_joint_data_.end(),
-                [](auto& joint_interface) { joint_interface.copy_command_to_transmission(); });
+  std::for_each(urdf_joint_data_.begin(), urdf_joint_data_.end(), [claimed_commands_only](auto& joint_interface) {
+    claimed_commands_only ? joint_interface.copy_claimed_command_to_transmission() :
+                            joint_interface.copy_command_to_transmission();
+  });
 
   // transmission -> actuator
   std::for_each(transmission_instances_.begin(), transmission_instances_.end(),
@@ -1356,7 +1539,10 @@ void MujocoSystemInterface::joint_command_to_actuator_command()
 
   // set the commands to the MuJoCo actuators
   std::for_each(mujoco_actuator_data_.begin(), mujoco_actuator_data_.end(),
-                [](auto& actuator_interface) { actuator_interface.copy_command_from_transmission(); });
+                [claimed_commands_only](auto& actuator_interface) {
+                  claimed_commands_only ? actuator_interface.copy_finite_command_from_transmission() :
+                                          actuator_interface.copy_command_from_transmission();
+                });
 }
 
 bool MujocoSystemInterface::register_mujoco_actuators()
@@ -1883,6 +2069,7 @@ void MujocoSystemInterface::register_urdf_joints(const hardware_interface::Hardw
 bool MujocoSystemInterface::register_transmissions(const hardware_interface::HardwareInfo& hardware_info)
 {
   transmission_instances_.clear();
+  exported_actuators_.clear();
   auto hardware_transmissions = hardware_info.transmissions;
   transmission_loader_ = std::make_unique<pluginlib::ClassLoader<transmission_interface::TransmissionLoader>>(
       "transmission_interface", "transmission_interface::TransmissionLoader");
@@ -2026,6 +2213,20 @@ bool MujocoSystemInterface::register_transmissions(const hardware_interface::Har
         RCLCPP_FATAL(get_logger(), "Actuator '%s' is passive and cannot be used in a transmission",
                      tran_actuator_info.name.c_str());
         return false;
+      }
+      // With export_transmission_actuators, the actuator also gets interfaces of its own, once even if several
+      // transmissions name it
+      if (export_transmission_actuators_ && std::find(exported_actuators_.begin(), exported_actuators_.end(),
+                                                      &*mujoco_actuator_it) == exported_actuators_.end())
+      {
+        if (joint_hw_info_.count(tran_actuator_info.name) > 0)
+        {
+          RCLCPP_FATAL(get_logger(), "Cannot export actuator '%s': a ros2_control joint already has that name.",
+                       tran_actuator_info.name.c_str());
+          return false;
+        }
+        exported_actuators_.push_back(&*mujoco_actuator_it);
+        RCLCPP_INFO(get_logger(), "\tExporting actuator '%s'", tran_actuator_info.name.c_str());
       }
       for (const auto& hw_if : hw_types)
       {
