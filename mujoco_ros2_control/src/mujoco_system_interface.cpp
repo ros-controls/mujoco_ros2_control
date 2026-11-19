@@ -1012,6 +1012,12 @@ MujocoSystemInterface::prepare_command_mode_switch(const std::vector<std::string
     claimed.insert(interface.substr(0, interface.rfind('/')));
   }
 
+  // An actuator of the transmission that can be commanded directly: not read_only there, and exported, i.e. not named
+  // like a joint (a claim on that name is the joint's)
+  const auto commandable = [this](const hardware_interface::ActuatorInfo& actuator) {
+    return !is_read_only(actuator) && joint_hw_info_.count(actuator.name) == 0;
+  };
+
   for (const auto& interface : start_interfaces)
   {
     const std::string resource = interface.substr(0, interface.rfind('/'));
@@ -1021,15 +1027,15 @@ MujocoSystemInterface::prepare_command_mode_switch(const std::vector<std::string
           std::any_of(transmission.joints.begin(), transmission.joints.end(),
                       [&resource](const hardware_interface::JointInfo& joint) { return joint.name == resource; });
       const bool is_actuator = std::any_of(transmission.actuators.begin(), transmission.actuators.end(),
-                                           [&resource](const hardware_interface::ActuatorInfo& actuator) {
-                                             return actuator.name == resource && !is_read_only(actuator);
+                                           [&](const hardware_interface::ActuatorInfo& actuator) {
+                                             return actuator.name == resource && commandable(actuator);
                                            });
 
       if (is_joint)
       {
         for (const auto& actuator : transmission.actuators)
         {
-          if (!is_read_only(actuator) && claimed.count(actuator.name) > 0)
+          if (commandable(actuator) && claimed.count(actuator.name) > 0)
           {
             RCLCPP_ERROR(get_logger(),
                          "Cannot command '%s' while actuator '%s' is commanded directly: transmission '%s' would "
@@ -2215,16 +2221,12 @@ bool MujocoSystemInterface::register_transmissions(const hardware_interface::Har
         return false;
       }
       // With export_transmission_actuators, the actuator also gets interfaces of its own, once even if several
-      // transmissions name it
-      if (export_transmission_actuators_ && std::find(exported_actuators_.begin(), exported_actuators_.end(),
-                                                      &*mujoco_actuator_it) == exported_actuators_.end())
+      // transmissions name it. Not one named like a joint (e.g. a 1:1 SimpleTransmission of a gripper): the joint
+      // already exports that name, and the actuator stays reachable through it.
+      if (export_transmission_actuators_ && joint_hw_info_.count(tran_actuator_info.name) == 0 &&
+          std::find(exported_actuators_.begin(), exported_actuators_.end(), &*mujoco_actuator_it) ==
+              exported_actuators_.end())
       {
-        if (joint_hw_info_.count(tran_actuator_info.name) > 0)
-        {
-          RCLCPP_FATAL(get_logger(), "Cannot export actuator '%s': a ros2_control joint already has that name.",
-                       tran_actuator_info.name.c_str());
-          return false;
-        }
         exported_actuators_.push_back(&*mujoco_actuator_it);
         RCLCPP_INFO(get_logger(), "\tExporting actuator '%s'", tran_actuator_info.name.c_str());
       }

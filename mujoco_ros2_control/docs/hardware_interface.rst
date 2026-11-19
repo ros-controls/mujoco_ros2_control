@@ -251,7 +251,8 @@ Hardware interfaces of real robots often expose the motors behind a transmission
 Setting ``export_transmission_actuators`` to ``true`` does the same in simulation: every actuator named in a ``<transmission>`` gets
 ``position``, ``velocity`` and ``effort`` state interfaces under its transmission name, plus the command interfaces its MuJoCo actuator
 supports when commanded directly (same rules as in the table above). An actuator named like a ``ros2_control`` joint,
-which already exports that name, fails initialization.
+as a 1:1 ``SimpleTransmission`` often names it, is not exported: the joint already exports that name, and the actuator
+stays reachable through the joint.
 
 The joint states keep coming from the transmissions, whichever side is commanded.
 Only the command of a joint's active control mode goes into its transmission, the others go in as ``NaN``,
