@@ -262,6 +262,31 @@ For example, from the test robot:
 The tendon name matches the controllable joint in the ``ros2_control`` configuration.
 The drivers expose control and state for that single joint, while the simulation enforces the mimic constraint internally.
 
+An actuator on a fixed tendon whose name matches no joint goes by the tendon's name instead.
+Its state is the tendon's: the length and velocity of the tendon, and the force the actuator applies along it.
+Such an actuator can be the actuator of a ``ros2_control`` transmission, for example the two motors of a differential:
+
+.. code-block:: xml
+
+   <tendon>
+     <fixed name="diff_actuator_1">
+       <joint joint="joint1" coef="2"/>
+       <joint joint="joint2" coef="0.5"/>
+     </fixed>
+     <fixed name="diff_actuator_2">
+       <joint joint="joint1" coef="2"/>
+       <joint joint="joint2" coef="-0.5"/>
+     </fixed>
+   </tendon>
+   <actuator>
+     <motor tendon="diff_actuator_1" name="diff_motor_1"/>
+     <motor tendon="diff_actuator_2" name="diff_motor_2"/>
+   </actuator>
+
+with a ``transmission_interface/DifferentialTransmission`` from ``diff_actuator_1`` and ``diff_actuator_2`` to ``joint1`` and ``joint2``
+(joint reductions 2 and 0.5).
+The joints get their state from the motors through the transmission, and their commands reach the motors through it.
+
 Sensors
 -------
 
