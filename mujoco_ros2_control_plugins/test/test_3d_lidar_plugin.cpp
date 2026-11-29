@@ -207,6 +207,32 @@ protected:
     EXPECT_EQ(cloud.data.size(), static_cast<size_t>(cloud.row_step) * cloud.height);
   }
 
+  // Declares a parameter of the cloud_3d sensor before the plugin reads it
+  template <typename T>
+  void set_param(const std::string& name, const T& value)
+  {
+    plugin_node_->declare_parameter(param_name(name), value);
+  }
+
+  // Checks intensity (1 for a return, 0 otherwise) and ring (row of the scan), and that some rays have a return:
+  // the ones below the horizon hit the plane
+  static void expect_intensity_ring(const sensor_msgs::msg::PointCloud2& cloud)
+  {
+    sensor_msgs::PointCloud2ConstIterator<float> iterX(cloud, "x");
+    sensor_msgs::PointCloud2ConstIterator<float> iterIntensity(cloud, "intensity");
+    sensor_msgs::PointCloud2ConstIterator<uint16_t> iterRing(cloud, "ring");
+    int returns = 0;
+    for (uint32_t i = 0; i < cloud.width * cloud.height; ++i, ++iterX, ++iterIntensity, ++iterRing)
+    {
+      const bool hit = std::isfinite(*iterX) && std::fabs(*iterX) > 0.0f;
+      EXPECT_EQ(*iterRing, i / cloud.width);
+      EXPECT_FLOAT_EQ(*iterIntensity, hit ? 1.0f : 0.0f);
+      returns += hit ? 1 : 0;
+    }
+    EXPECT_GT(returns, 0);
+    EXPECT_LT(returns, static_cast<int>(cloud.width * cloud.height));
+  }
+
   std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread spin_thread_;
   rclcpp::Node::SharedPtr node_;
@@ -390,83 +416,71 @@ TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsXyz)
   plugin.cleanup();
 }
 
-TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsRobosenseVelodyne)
-{
-  for (const std::string layout : { "robosense", "velodyne" })
-  {
-    SCOPED_TRACE("point_fields=" + layout);
-    load_model(lidar_3d_model());
-    if (plugin_node_->has_parameter(param_name("point_fields")))
-    {
-      plugin_node_->set_parameter(rclcpp::Parameter(param_name("point_fields"), layout));
-    }
-    else
-    {
-      plugin_node_->declare_parameter(param_name("point_fields"), layout);
-    }
-
-    mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
-    ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
-    auto cloud = receive_cloud(plugin);
-    ASSERT_TRUE(cloud) << "No PointCloud2 received";
-
-    using sensor_msgs::msg::PointField;
-    const bool robosense = layout == "robosense";
-    expect_fields(*cloud,
-                  { { "x", 0, PointField::FLOAT32 },
-                    { "y", 4, PointField::FLOAT32 },
-                    { "z", 8, PointField::FLOAT32 },
-                    { "intensity", 12, PointField::FLOAT32 },
-                    { "ring", 16, PointField::UINT16 },
-                    { robosense ? "timestamp" : "time", robosense ? 24u : 20u,
-                      robosense ? PointField::FLOAT64 : PointField::FLOAT32 } },
-                  robosense ? 32 : 24);
-    EXPECT_FALSE(cloud->is_dense);
-
-    const double stamp = rclcpp::Time(cloud->header.stamp).seconds();
-    sensor_msgs::PointCloud2ConstIterator<float> iterX(*cloud, "x");
-    sensor_msgs::PointCloud2ConstIterator<float> iterIntensity(*cloud, "intensity");
-    sensor_msgs::PointCloud2ConstIterator<uint16_t> iterRing(*cloud, "ring");
-    int returns = 0;
-    for (uint32_t i = 0; i < cloud->width * cloud->height; ++i, ++iterX, ++iterIntensity, ++iterRing)
-    {
-      // ring is the row of the scan, intensity 1 for a return and 0 otherwise
-      EXPECT_EQ(*iterRing, i / cloud->width);
-      EXPECT_FLOAT_EQ(*iterIntensity, std::isfinite(*iterX) ? 1.0f : 0.0f);
-      returns += std::isfinite(*iterX) ? 1 : 0;
-    }
-    // Rays below the horizon hit the plane, the others have no return
-    EXPECT_GT(returns, 0);
-    EXPECT_LT(returns, static_cast<int>(cloud->width * cloud->height));
-
-    // Every point is taken at the stamp of the scan
-    if (robosense)
-    {
-      for (sensor_msgs::PointCloud2ConstIterator<double> it(*cloud, "timestamp"); it != it.end(); ++it)
-      {
-        EXPECT_NEAR(*it, stamp, 1e-6);
-      }
-    }
-    else
-    {
-      for (sensor_msgs::PointCloud2ConstIterator<float> it(*cloud, "time"); it != it.end(); ++it)
-      {
-        EXPECT_FLOAT_EQ(*it, 0.0f);
-      }
-    }
-
-    plugin.cleanup();
-    mj_deleteData(data_);
-    data_ = nullptr;
-    mj_deleteModel(model_);
-    model_ = nullptr;
-  }
-}
-
-TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsOuster)
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsVelodyneProfile)
 {
   load_model(lidar_3d_model());
-  plugin_node_->declare_parameter(param_name("point_fields"), std::string("ouster"));
+  set_param("point_fields", std::string("velodyne"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
+  auto cloud = receive_cloud(plugin);
+  ASSERT_TRUE(cloud) << "No PointCloud2 received";
+
+  using sensor_msgs::msg::PointField;
+  expect_fields(*cloud,
+                { { "x", 0, PointField::FLOAT32 },
+                  { "y", 4, PointField::FLOAT32 },
+                  { "z", 8, PointField::FLOAT32 },
+                  { "intensity", 12, PointField::FLOAT32 },
+                  { "ring", 16, PointField::UINT16 },
+                  { "time", 18, PointField::FLOAT32 } },
+                22);
+  EXPECT_FALSE(cloud->is_dense);
+  expect_intensity_ring(*cloud);
+  // Relative time: the whole scan is taken at the stamp
+  for (sensor_msgs::PointCloud2ConstIterator<float> it(*cloud, "time"); it != it.end(); ++it)
+  {
+    EXPECT_FLOAT_EQ(*it, 0.0f);
+  }
+
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsRobosenseProfile)
+{
+  load_model(lidar_3d_model());
+  set_param("point_fields", std::string("robosense"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
+  auto cloud = receive_cloud(plugin);
+  ASSERT_TRUE(cloud) << "No PointCloud2 received";
+
+  using sensor_msgs::msg::PointField;
+  expect_fields(*cloud,
+                { { "x", 0, PointField::FLOAT32 },
+                  { "y", 4, PointField::FLOAT32 },
+                  { "z", 8, PointField::FLOAT32 },
+                  { "intensity", 12, PointField::FLOAT32 },
+                  { "ring", 16, PointField::UINT16 },
+                  { "timestamp", 18, PointField::FLOAT64 } },
+                26);
+  EXPECT_FALSE(cloud->is_dense);
+  expect_intensity_ring(*cloud);
+  // Absolute time: the stamp
+  const double stamp = rclcpp::Time(cloud->header.stamp).seconds();
+  for (sensor_msgs::PointCloud2ConstIterator<double> it(*cloud, "timestamp"); it != it.end(); ++it)
+  {
+    EXPECT_NEAR(*it, stamp, 1e-6);
+  }
+
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsOusterProfile)
+{
+  load_model(lidar_3d_model());
+  set_param("point_fields", std::string("ouster"));
 
   mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
   ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
@@ -485,38 +499,114 @@ TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsOuster)
                   { "ambient", 24, PointField::UINT16 },
                   { "range", 28, PointField::UINT32 } },
                 32);
-  // Rays without a return are zeros, not NaN
-  EXPECT_TRUE(cloud->is_dense);
+  // Rays without a return are NaN, as ouster_ros since 0.13
+  EXPECT_FALSE(cloud->is_dense);
+  // ring is the row of the cloud, with ring 0 the top beam: here the rows that hit the plane are the last ones
+  expect_intensity_ring(*cloud);
 
   sensor_msgs::PointCloud2ConstIterator<float> iterX(*cloud, "x");
   sensor_msgs::PointCloud2ConstIterator<float> iterY(*cloud, "y");
   sensor_msgs::PointCloud2ConstIterator<float> iterZ(*cloud, "z");
-  sensor_msgs::PointCloud2ConstIterator<float> iterIntensity(*cloud, "intensity");
   sensor_msgs::PointCloud2ConstIterator<uint32_t> iterT(*cloud, "t");
-  sensor_msgs::PointCloud2ConstIterator<uint16_t> iterRing(*cloud, "ring");
   sensor_msgs::PointCloud2ConstIterator<uint32_t> iterRange(*cloud, "range");
-  int returns = 0;
-  for (uint32_t i = 0; i < cloud->width * cloud->height;
-       ++i, ++iterX, ++iterY, ++iterZ, ++iterIntensity, ++iterT, ++iterRing, ++iterRange)
+  std::vector<int> row_returns(cloud->height, 0);
+  for (uint32_t i = 0; i < cloud->width * cloud->height; ++i, ++iterX, ++iterY, ++iterZ, ++iterT, ++iterRange)
   {
-    EXPECT_TRUE(std::isfinite(*iterX));
-    EXPECT_EQ(*iterRing, i / cloud->width);
     EXPECT_EQ(*iterT, 0u);
     if (*iterRange > 0)
     {
       // range in millimetres matches the point
       const double dist = std::sqrt(*iterX * *iterX + *iterY * *iterY + *iterZ * *iterZ);
       EXPECT_NEAR(*iterRange, dist * 1000.0, 1.0);
-      EXPECT_FLOAT_EQ(*iterIntensity, 1.0f);
-      ++returns;
+      ++row_returns[i / cloud->width];
     }
     else
     {
-      EXPECT_FLOAT_EQ(*iterX, 0.0f);
-      EXPECT_FLOAT_EQ(*iterY, 0.0f);
-      EXPECT_FLOAT_EQ(*iterZ, 0.0f);
-      EXPECT_FLOAT_EQ(*iterIntensity, 0.0f);
+      EXPECT_TRUE(std::isnan(*iterX));
     }
+  }
+  EXPECT_EQ(row_returns.front(), 0);
+  EXPECT_EQ(row_returns.back(), static_cast<int>(cloud->width));
+
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsUnorganized)
+{
+  // Only the rays with a return, in a single row, with ring 0 at the top
+  load_model(lidar_3d_model());
+  set_param("fields", std::vector<std::string>{ "ring" });
+  set_param("ring_order", std::string("top_down"));
+  set_param("organized", false);
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
+  auto cloud = receive_cloud(plugin);
+  ASSERT_TRUE(cloud) << "No PointCloud2 received";
+
+  EXPECT_EQ(cloud->height, 1u);
+  EXPECT_TRUE(cloud->is_dense);
+  EXPECT_EQ(cloud->row_step, cloud->point_step * cloud->width);
+  EXPECT_EQ(cloud->data.size(), static_cast<size_t>(cloud->row_step));
+  // 8 x 4 rays: only the lowest row hits the plane
+  EXPECT_EQ(cloud->width, 8u);
+  sensor_msgs::PointCloud2ConstIterator<float> iterX(*cloud, "x");
+  sensor_msgs::PointCloud2ConstIterator<float> iterZ(*cloud, "z");
+  sensor_msgs::PointCloud2ConstIterator<uint16_t> iterRing(*cloud, "ring");
+  for (; iterX != iterX.end(); ++iterX, ++iterZ, ++iterRing)
+  {
+    EXPECT_TRUE(std::isfinite(*iterX));
+    // The lowest row is ring 3 when ring 0 is the top beam
+    EXPECT_EQ(*iterRing, 3u);
+    EXPECT_LT(*iterZ, 0.0f);
+  }
+
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsCustom)
+{
+  // No profile: the fields, their order, the time field and the rays without a return are all set explicitly
+  load_model(lidar_3d_model());
+  set_param("fields", std::vector<std::string>{ "ring", "time", "range" });
+  set_param("time_field.name", std::string("t_ns"));
+  set_param("time_field.type", std::string("uint32"));
+  set_param("time_field.reference", std::string("relative"));
+  set_param("time_field.unit", std::string("ns"));
+  set_param("no_return", std::string("zero"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
+  auto cloud = receive_cloud(plugin);
+  ASSERT_TRUE(cloud) << "No PointCloud2 received";
+
+  using sensor_msgs::msg::PointField;
+  // Each field at an offset aligned to its size, in the order of fields
+  expect_fields(*cloud,
+                { { "x", 0, PointField::FLOAT32 },
+                  { "y", 4, PointField::FLOAT32 },
+                  { "z", 8, PointField::FLOAT32 },
+                  { "ring", 12, PointField::UINT16 },
+                  { "t_ns", 16, PointField::UINT32 },
+                  { "range", 20, PointField::UINT32 } },
+                24);
+  EXPECT_TRUE(cloud->is_dense);
+
+  sensor_msgs::PointCloud2ConstIterator<float> iterX(*cloud, "x");
+  sensor_msgs::PointCloud2ConstIterator<float> iterY(*cloud, "y");
+  sensor_msgs::PointCloud2ConstIterator<float> iterZ(*cloud, "z");
+  sensor_msgs::PointCloud2ConstIterator<uint16_t> iterRing(*cloud, "ring");
+  sensor_msgs::PointCloud2ConstIterator<uint32_t> iterT(*cloud, "t_ns");
+  sensor_msgs::PointCloud2ConstIterator<uint32_t> iterRange(*cloud, "range");
+  int returns = 0;
+  for (uint32_t i = 0; i < cloud->width * cloud->height;
+       ++i, ++iterX, ++iterY, ++iterZ, ++iterRing, ++iterT, ++iterRange)
+  {
+    EXPECT_EQ(*iterRing, i / cloud->width);
+    EXPECT_EQ(*iterT, 0u);
+    const double dist = std::sqrt(*iterX * *iterX + *iterY * *iterY + *iterZ * *iterZ);
+    EXPECT_NEAR(*iterRange, dist * 1000.0, 1.0);
+    returns += *iterRange > 0 ? 1 : 0;
   }
   EXPECT_GT(returns, 0);
   EXPECT_LT(returns, static_cast<int>(cloud->width * cloud->height));
@@ -524,10 +614,150 @@ TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsOuster)
   plugin.cleanup();
 }
 
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarPointFieldsProfileOverride)
+{
+  // The velodyne profile with a float64 time in nanoseconds and zeros for the rays without a return
+  load_model(lidar_3d_model());
+  set_param("point_fields", std::string("velodyne"));
+  set_param("time_field.type", std::string("float64"));
+  set_param("time_field.unit", std::string("ns"));
+  set_param("no_return", std::string("zero"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
+  auto cloud = receive_cloud(plugin);
+  ASSERT_TRUE(cloud) << "No PointCloud2 received";
+
+  using sensor_msgs::msg::PointField;
+  expect_fields(*cloud,
+                { { "x", 0, PointField::FLOAT32 },
+                  { "y", 4, PointField::FLOAT32 },
+                  { "z", 8, PointField::FLOAT32 },
+                  { "intensity", 12, PointField::FLOAT32 },
+                  { "ring", 16, PointField::UINT16 },
+                  { "time", 18, PointField::FLOAT64 } },
+                26);
+  EXPECT_TRUE(cloud->is_dense);
+  expect_intensity_ring(*cloud);
+  for (sensor_msgs::PointCloud2ConstIterator<float> it(*cloud, "x"); it != it.end(); ++it)
+  {
+    EXPECT_TRUE(std::isfinite(*it));
+  }
+
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarAbsoluteTimeInNanoseconds)
+{
+  load_model(lidar_3d_model());
+  set_param("fields", std::vector<std::string>{ "time" });
+  set_param("time_field.name", std::string("timestamp"));
+  set_param("time_field.type", std::string("float64"));
+  set_param("time_field.reference", std::string("absolute"));
+  set_param("time_field.unit", std::string("ns"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
+  auto cloud = receive_cloud(plugin);
+  ASSERT_TRUE(cloud) << "No PointCloud2 received";
+
+  const double stamp_ns = static_cast<double>(rclcpp::Time(cloud->header.stamp).nanoseconds());
+  for (sensor_msgs::PointCloud2ConstIterator<double> it(*cloud, "timestamp"); it != it.end(); ++it)
+  {
+    EXPECT_NEAR(*it, stamp_ns, 2.0);
+  }
+
+  plugin.cleanup();
+}
+
 TEST_F(Mujoco3dLidarPluginTest, Test3dLidarInvalidPointFieldsFails)
 {
   load_model(lidar_3d_model());
-  plugin_node_->declare_parameter(param_name("point_fields"), std::string("xyzirt"));
+  set_param("point_fields", std::string("xyzirt"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarInvalidFieldFails)
+{
+  load_model(lidar_3d_model());
+  set_param("fields", std::vector<std::string>{ "intensity", "noise" });
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarDuplicateFieldFails)
+{
+  load_model(lidar_3d_model());
+  set_param("fields", std::vector<std::string>{ "ring", "ring" });
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarInvalidTimeTypeFails)
+{
+  load_model(lidar_3d_model());
+  set_param("point_fields", std::string("velodyne"));
+  set_param("time_field.type", std::string("int64"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarAbsoluteFloat32TimeFails)
+{
+  // An absolute time needs float64
+  load_model(lidar_3d_model());
+  set_param("point_fields", std::string("velodyne"));
+  set_param("time_field.reference", std::string("absolute"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarTimeNameClashFails)
+{
+  load_model(lidar_3d_model());
+  set_param("fields", std::vector<std::string>{ "range", "time" });
+  set_param("time_field.name", std::string("range"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarInvalidRingOrderFails)
+{
+  load_model(lidar_3d_model());
+  set_param("ring_order", std::string("left_right"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarInvalidPackingFails)
+{
+  load_model(lidar_3d_model());
+  set_param("packing", std::string("padded"));
+
+  mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
+  EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));
+  plugin.cleanup();
+}
+
+TEST_F(Mujoco3dLidarPluginTest, Test3dLidarInvalidNoReturnFails)
+{
+  load_model(lidar_3d_model());
+  set_param("no_return", std::string("inf"));
 
   mujoco_ros2_control_plugins::Mujoco3dLidarPlugin plugin;
   EXPECT_FALSE(plugin.init(plugin_node_, model_, data_));

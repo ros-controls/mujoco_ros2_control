@@ -36,15 +36,31 @@ namespace mujoco_ros2_control_plugins
 {
 
 /**
- * @brief Fields of each point of a 3D sensor: x, y, z only, or x, y, z with intensity, ring and per point time
- * as published by the RoboSense/Hesai, Velodyne or Ouster drivers.
+ * @brief Fields of each point of a 3D sensor, after x, y and z (float32).
+ *
+ * Set by the point_fields, fields, time_field and no_return parameters; point_fields selects a default profile
+ * (xyz, velodyne, robosense or ouster) that the other parameters override.
  */
-enum class PointLayout
+struct PointFieldsConfig
 {
-  XYZ,
-  ROBOSENSE,
-  VELODYNE,
-  OUSTER
+  // Profile the defaults come from, for logging
+  std::string profile{ "xyz" };
+  // Extra fields in the order they are written: intensity, ring, time, reflectivity, ambient, range
+  std::vector<std::string> fields;
+  // Per point time: name, PointField datatype (FLOAT32, FLOAT64 or UINT32), absolute (seconds since the epoch of
+  // the stamp clock) or relative to the stamp, and unit (seconds or nanoseconds)
+  std::string time_name{ "time" };
+  uint8_t time_datatype{ sensor_msgs::msg::PointField::FLOAT32 };
+  bool time_absolute{ false };
+  bool time_in_ns{ false };
+  // Rays without a return: (0, 0, 0) instead of NaN
+  bool zero_no_return{ false };
+  // ring 0 is the top beam instead of the bottom one; the rows of an organized cloud follow ring
+  bool ring_top_down{ false };
+  // Organized cloud (one row per ring, every ray) or a single row with only the rays that have a return
+  bool organized{ true };
+  // Fields packed one after the other instead of at offsets aligned to their size
+  bool packed{ false };
 };
 
 /**
@@ -72,7 +88,9 @@ struct Lidar3dConfig
   std::string lidar_topic;
 
   // Fields of each point of 3D sensors
-  PointLayout point_layout{ PointLayout::XYZ };
+  PointFieldsConfig point_fields;
+  // Rays of the cloud being published, in order (reused between scans)
+  std::vector<int> cloud_rays;
 
   // Tracking the last update and compute time from the plugin
   mjtNum last_compute_time{ 0.0 };
