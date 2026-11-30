@@ -55,13 +55,9 @@ struct FtsData
   // site id of the site used for the mujoco force and torque sensors
   int fts_site_id{ -1 };
 
-  // Tare offset subtracted from the gravity-compensated force/torque every cycle. Set by
-  // update_read() when a zero request for this FTS is drained from pending_zero_indices_.
+  // Tare offset subtracted from the gravity-compensated force/torque every cycle.
   mjtNum force_offset[3]{ 0.0, 0.0, 0.0 };
   mjtNum torque_offset[3]{ 0.0, 0.0, 0.0 };
-  // Set (under zero_mutex_) when update_read() drains a zero request for this FTS, and
-  // consumed on the very next pass through the gravity-comp loop. Only ever touched from the
-  // real-time update_read() thread, so it needs no synchronization of its own.
   bool zero_pending{ false };
 
   // Trigger service that tares this FTS, zeroing it based on the currently read values.

@@ -99,11 +99,11 @@ bool FtsGravCompPlugin::register_fts(const mjModel* model)
     const double cog_mass_param = node_->get_parameter(sensor_param_prefix + "CoG.mass").as_double();
     const std::string frame_id_param = node_->get_parameter(sensor_param_prefix + "frame_id").as_string();
 
-    // zero_service_name is optional, and defaults to "<sensor_name>/zero_ftsensor" if not set.
+    // zero_service_name is optional, and defaults to "<sensor_name>/zero_ft_sensor" if not set.
     const std::string zero_service_name_param_name = sensor_param_prefix + "zero_service_name";
     if (!node_->has_parameter(zero_service_name_param_name))
     {
-      node_->declare_parameter(zero_service_name_param_name, sensor_name + "/zero_ftsensor");
+      node_->declare_parameter(zero_service_name_param_name, sensor_name + "/zero_ft_sensor");
     }
     const std::string zero_service_name_param = node_->get_parameter(zero_service_name_param_name).as_string();
 

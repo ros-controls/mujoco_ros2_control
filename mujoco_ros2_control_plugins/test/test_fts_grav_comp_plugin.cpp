@@ -418,7 +418,7 @@ TEST_F(FtsGravCompPluginTest, UpdateReadCompensatesFromControlStateOnly)
   plugin.cleanup();
 }
 
-// verifies that the zero_ftsensor service tares the FTS: the currently-read (here, uncompensated
+// verifies that the zero_ft_sensor service tares the FTS: the currently-read (here, uncompensated
 // gravity-induced) wrench should read as zero immediately after the service call takes effect.
 TEST_F(FtsGravCompPluginTest, ZeroServiceTaresCurrentReading)
 {
@@ -432,11 +432,6 @@ TEST_F(FtsGravCompPluginTest, ZeroServiceTaresCurrentReading)
   mujoco_ros2_control_plugins::FtsGravCompPlugin plugin;
   ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
 
-  // update_read() overwrites data_->sensordata in place with the (tared) compensated reading, so
-  // re-feeding it its own output would double-apply the compensation. In real operation, a fresh
-  // mj_step()/mj_forward() repopulates sensordata with a new raw reading before every
-  // update_read() call; snapshot the raw reading here so each call below can restore it first,
-  // simulating that refresh.
   std::vector<mjtNum> raw_sensordata(data_->sensordata, data_->sensordata + model_->nsensordata);
   auto restore_raw_sensordata = [&]() {
     mju_copy(data_->sensordata, raw_sensordata.data(), static_cast<int>(model_->nsensordata));
@@ -448,7 +443,7 @@ TEST_F(FtsGravCompPluginTest, ZeroServiceTaresCurrentReading)
   EXPECT_GT(std::abs(before[2]), 1.0) << "Expected a non-trivial baseline force to tare away";
 
   // Tare the first FTS only.
-  ASSERT_TRUE(call_trigger("fts_sensor/zero_ftsensor"));
+  ASSERT_TRUE(call_trigger("fts_sensor/zero_ft_sensor"));
 
   // The tare is applied on the real-time thread the next time update_read() runs.
   restore_raw_sensordata();
@@ -475,7 +470,7 @@ TEST_F(FtsGravCompPluginTest, ZeroServiceTaresCurrentReading)
   plugin.cleanup();
 }
 
-// verifies that the zero_service_name parameter overrides the default "<sensor_name>/zero_ftsensor"
+// verifies that the zero_service_name parameter overrides the default "<sensor_name>/zero_ft_sensor"
 // service name, and that the default name is no longer advertised once overridden.
 TEST_F(FtsGravCompPluginTest, ZeroServiceNameIsConfigurable)
 {
@@ -486,7 +481,7 @@ TEST_F(FtsGravCompPluginTest, ZeroServiceNameIsConfigurable)
   ASSERT_TRUE(plugin.init(plugin_node_, model_, data_));
 
   EXPECT_TRUE(call_trigger("custom_zero_service"));
-  EXPECT_FALSE(call_trigger("fts_sensor/zero_ftsensor"))
+  EXPECT_FALSE(call_trigger("fts_sensor/zero_ft_sensor"))
       << "Default service name should not be advertised once overridden";
 
   plugin.cleanup();
