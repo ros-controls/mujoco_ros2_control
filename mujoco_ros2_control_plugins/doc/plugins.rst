@@ -611,6 +611,64 @@ The available parameters are:
      - ``string``
      - ``/scan`` or ``/points``
      - Topic name to publish messages. Defaults to ``/scan`` for 2D sensors and ``/points`` for 3D sensors.
+   * - ``<sensor_name>.point_fields``
+     - ``string``
+     - ``xyz``
+     - Default profile of the point fields of 3D sensors, matching a common driver. It only sets the default values
+       of the parameters below, so any of them can be overridden:
+
+       - ``xyz``: no extra fields.
+       - ``velodyne``: ``intensity``, ``ring``, ``time`` (float32, relative, s), packed, like ``velodyne_pointcloud``.
+       - ``robosense``: ``intensity``, ``ring``, ``timestamp`` (float64, absolute, s), packed, like ``rslidar_sdk``
+         (point type XYZIRT).
+       - ``ouster``: ``intensity``, ``t`` (uint32, relative, ns), ``reflectivity``, ``ring``, ``ambient``,
+         ``range``, ring 0 at the top, like ``ouster_ros`` (point type ``original``).
+
+       All of them are organized, with NaN for the rays without a return.
+   * - ``<sensor_name>.fields``
+     - ``string[]``
+     - from ``point_fields``
+     - Extra fields after ``x``, ``y``, ``z`` (float32), in the order they are written: ``intensity`` (float32, 1.0
+       for a return, 0.0 otherwise), ``ring`` (uint16, row of the scan), ``time`` (see ``time_field``),
+       ``reflectivity`` (uint16, 0), ``ambient`` (uint16, 0) and ``range`` (uint32, millimetres, 0 without a
+       return). Consumers should look fields up by name.
+   * - ``<sensor_name>.time_field.name``
+     - ``string``
+     - from ``point_fields`` (``time``)
+     - Name of the per point time field.
+   * - ``<sensor_name>.time_field.type``
+     - ``string``
+     - from ``point_fields`` (``float32``)
+     - ``float32``, ``float64`` or ``uint32``.
+   * - ``<sensor_name>.time_field.reference``
+     - ``string``
+     - from ``point_fields`` (``relative``)
+     - ``relative`` to the message stamp, or ``absolute`` (same clock as the stamp; needs ``float64``).
+   * - ``<sensor_name>.time_field.unit``
+     - ``string``
+     - from ``point_fields`` (``s``)
+     - ``s`` or ``ns``. The scan is cast at once, so every point is taken at the message stamp: a relative time is
+       0 and an absolute one is the stamp.
+   * - ``<sensor_name>.no_return``
+     - ``string``
+     - from ``point_fields`` (``nan``)
+     - How the rays without a return are written: ``nan`` (NaN coordinates) or ``zero`` ((0, 0, 0), and the cloud
+       is dense).
+   * - ``<sensor_name>.ring_order``
+     - ``string``
+     - from ``point_fields`` (``bottom_up``)
+     - Which beam is ring 0: ``bottom_up`` (the lowest, as the Velodyne and RoboSense drivers) or ``top_down`` (the
+       highest, as the Ouster driver). The rows of an organized cloud follow the ring order.
+   * - ``<sensor_name>.organized``
+     - ``bool``
+     - from ``point_fields`` (``true``)
+     - ``true``: every ray, one row per ring. ``false``: only the rays with a return, in a single row, in the same
+       order (the cloud is dense).
+   * - ``<sensor_name>.packing``
+     - ``string``
+     - from ``point_fields`` (``aligned``)
+     - ``aligned``: each field at an offset aligned to its size, the point step a multiple of the largest field.
+       ``packed``: one field after the other, as the drivers that build the cloud with ``addPointField``.
 
 .. code-block:: yaml
 
@@ -624,6 +682,19 @@ The available parameters are:
           3d_lidar:
             frame_name: "3d_lidar_sensor_frame"
             topic: "/lidar_points_3d"
+            # Optional: intensity, ring and per point time fields, like the Velodyne driver
+            point_fields: "velodyne"
+            # Optional: the profile values can be overridden, or all set without a profile
+            # fields: ["intensity", "ring", "time", "range"]
+            # time_field:
+            #   name: "t"
+            #   type: "uint32"
+            #   reference: "relative"
+            #   unit: "ns"
+            # no_return: "zero"
+            # ring_order: "top_down"
+            # organized: false
+            # packing: "packed"
 
 3D Lidar Usage
 --------------
