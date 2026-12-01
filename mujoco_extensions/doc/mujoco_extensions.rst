@@ -92,7 +92,7 @@ The vectors are determined by the size and field of view parameters.
 - ``elevation_range``: Min and max vertical angles in radians. For 2D sensors, a single value is sufficient (e.g., ``"0.0"``).
 - ``max_range``: Maximum detection distance in meters.
 - ``min_range``: Minimum detection distance in meters (optional, defaults to 0).
-- ``update_rate``: Sensor update frequency in Hz (optional, defaults to every timestep).
+- ``update_rate``: Sensor update frequency in Hz (optional, defaults to 1 Hz; ``0`` updates every timestep).
 
     * Setting an ``update_rate`` can drastically save time when calling ``mj_step``.
     * This may be removed in future versions after the `interval attribute <https://mujoco.readthedocs.io/en/stable/modeling.html#sensors>`_ is available for sensors.
