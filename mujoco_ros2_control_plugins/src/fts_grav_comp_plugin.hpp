@@ -22,6 +22,13 @@
 
 #include <geometry_msgs/msg/wrench.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <std_srvs/srv/trigger.hpp>
+
+#include <atomic>
+#include <cstddef>
+#include <mutex>
+#include <queue>
+
 #include "mujoco_ros2_control_plugins/mujoco_ros2_control_plugins_base.hpp"
 
 namespace mujoco_ros2_control_plugins
@@ -47,6 +54,14 @@ struct FtsData
   mjtNum cog_mass;
   // site id of the site used for the mujoco force and torque sensors
   int fts_site_id{ -1 };
+
+  // Tare offset subtracted from the gravity-compensated force/torque every cycle.
+  mjtNum force_offset[3]{ 0.0, 0.0, 0.0 };
+  mjtNum torque_offset[3]{ 0.0, 0.0, 0.0 };
+  bool zero_pending{ false };
+
+  // Trigger service that tares this FTS, zeroing it based on the currently read values.
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr zero_service;
 };
 
 /**
@@ -94,10 +109,22 @@ public:
   }
 
 private:
+  /**
+   * @brief Service callback that requests a tare of the given FTS. The actual tare is performed
+   * on the real-time thread inside update_read()
+   */
+  void register_zero_fts(std::size_t fts_index, const std_srvs::srv::Trigger::Request::SharedPtr request,
+                         std_srvs::srv::Trigger::Response::SharedPtr response);
+
   rclcpp::Node::SharedPtr node_;
   rclcpp::Logger logger_ = rclcpp::get_logger("FtsGravCompPlugin");
 
   std::vector<FtsData> fts_;
+
+  // thread safety tools for zeroing ft sensor
+  std::atomic<bool> zero_pending_{ false };
+  std::mutex zero_mutex_;
+  std::queue<std::size_t> pending_zero_indices_;
 };
 
 }  // namespace mujoco_ros2_control_plugins

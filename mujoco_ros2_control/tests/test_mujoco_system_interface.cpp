@@ -81,13 +81,69 @@ constexpr const char* kIntVelocityTestModel = R"(<?xml version="1.0"?>
 </mujoco>
 )";
 
+// Ensure actuators driven by a plugin are loadable and controllable
+constexpr const char* kPluginActuatorTestModel = R"(<?xml version="1.0"?>
+<mujoco model="plugin_actuator_system_interface">
+  <option timestep="0.002"/>
+
+  <extension>
+    <plugin plugin="mujoco_ros2_control.test_actuator">
+      <instance name="test_actuator_instance"/>
+    </plugin>
+  </extension>
+
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="plugin_joint" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" size="0.02" fromto="0 0 0 0.3 0 0" mass="1"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <plugin name="plugin_joint" joint="plugin_joint" plugin="mujoco_ros2_control.test_actuator"
+            instance="test_actuator_instance" actdim="0"/>
+  </actuator>
+</mujoco>
+)";
+
+// Registers a no-op actuator plugin with MuJoCo so models can reference it.
+//
+// Safe to call from every test: the registration happens once per process (the function-local static), because
+// MuJoCo's plugin registry is process-global and never reset between tests. Registering the same name again would
+// be rejected by mjp_registerPlugin and fail the EXPECT_TRUE below.
+// If another test needs a different plugin, give it a different plugin name and its own registration helper rather
+// than reusing this one, so the two cannot collide in the shared registry.
+void register_test_actuator_plugin()
+{
+  static const bool registered = []() {
+    mjpPlugin plugin;
+    mjp_defaultPlugin(&plugin);
+    plugin.name = "mujoco_ros2_control.test_actuator";
+    plugin.capabilityflags |= mjPLUGIN_ACTUATOR;
+    plugin.nstate = [](const mjModel*, int) { return 0; };
+    plugin.init = [](const mjModel*, mjData*, int) { return 0; };
+    plugin.reset = [](const mjModel*, mjtNum*, void*, int) {};
+    plugin.compute = [](const mjModel*, mjData*, int, int) {};
+    return mjp_registerPlugin(&plugin) >= 0;
+  }();
+  EXPECT_TRUE(registered);
+}
+
 // Write to disk for testing
 const std::string kTestModelPath = "/tmp/test_mujoco_system_interface_model.xml";
 const std::string kIntVelocityTestModelPath = "/tmp/test_mujoco_system_interface_intvelocity_model.xml";
+const std::string kPluginActuatorTestModelPath = "/tmp/test_mujoco_system_interface_plugin_actuator_model.xml";
 void write_test_model()
 {
   std::ofstream file(kTestModelPath);
   file << kTestModel;
+  file.close();
+}
+
+void write_plugin_actuator_test_model()
+{
+  std::ofstream file(kPluginActuatorTestModelPath);
+  file << kPluginActuatorTestModel;
   file.close();
 }
 
@@ -187,6 +243,10 @@ protected:
     if (std::filesystem::exists(kIntVelocityTestModelPath))
     {
       std::filesystem::remove(kIntVelocityTestModelPath);
+    }
+    if (std::filesystem::exists(kPluginActuatorTestModelPath))
+    {
+      std::filesystem::remove(kPluginActuatorTestModelPath);
     }
   }
 
@@ -321,6 +381,104 @@ TEST_F(MujocoSystemInterfaceTest, IntVelocityActuatorSupportsVelocityCommandInte
 
   mj_deleteData(data);
   mj_deleteModel(model);
+}
+
+// Plugin actuators own their control loop, so the declared ros2_control command interface is written straight to ctrl,
+// whatever interface is declared. Check all three, and that the actuator is accepted with each.
+class PluginActuatorCommandInterfaceTest : public MujocoSystemInterfaceTest,
+                                           public ::testing::WithParamInterface<const char*>
+{
+};
+
+TEST_P(PluginActuatorCommandInterfaceTest, CommandIsWrittenDirectlyToCtrl)
+{
+  register_test_actuator_plugin();
+  write_plugin_actuator_test_model();
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["mujoco_model"] = kPluginActuatorTestModelPath;
+
+  const std::string interface_name = GetParam();
+  hardware_interface::ComponentInfo joint_info;
+  joint_info.name = "plugin_joint";
+
+  hardware_interface::InterfaceInfo command_interface;
+  command_interface.name = interface_name;
+  joint_info.command_interfaces.push_back(command_interface);
+
+  for (const auto* state_name :
+       { hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY, hardware_interface::HW_IF_EFFORT })
+  {
+    hardware_interface::InterfaceInfo state_interface;
+    state_interface.name = state_name;
+    joint_info.state_interfaces.push_back(state_interface);
+  }
+  hardware_info.joints.push_back(joint_info);
+
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+  mjModel* model = nullptr;
+  interface_->get_model(model);
+  ASSERT_NE(model, nullptr);
+  const int actuator_id = mj_name2id(model, mjOBJ_ACTUATOR, "plugin_joint");
+  ASSERT_NE(actuator_id, -1);
+  EXPECT_NE(model->actuator_plugin[actuator_id], -1);
+
+#if ROS_DISTRO_HUMBLE
+  auto command_interfaces = interface_->export_command_interfaces();
+  auto& exported_command_interface = command_interfaces.front();
+#else
+  auto command_interfaces = interface_->on_export_command_interfaces();
+  auto& exported_command_interface = *command_interfaces.front();
+#endif
+  ASSERT_EQ(command_interfaces.size(), 1u);
+  EXPECT_EQ(exported_command_interface.get_name(), "plugin_joint/" + interface_name);
+
+  constexpr double command = 0.75;
+#if ROS_DISTRO_HUMBLE
+  exported_command_interface.set_value(command);
+#else
+  ASSERT_TRUE(exported_command_interface.set_value(command));
+#endif
+  ASSERT_EQ(interface_->write(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+            hardware_interface::return_type::OK);
+
+  mjData* data = nullptr;
+  ASSERT_TRUE(wait_until([&]() {
+    interface_->get_data(data);
+    return data != nullptr && std::abs(data->ctrl[actuator_id] - command) < 1e-9;
+  })) << "Command was not written to the plugin actuator ctrl input";
+
+  mj_deleteData(data);
+  mj_deleteModel(model);
+}
+
+INSTANTIATE_TEST_SUITE_P(Interfaces, PluginActuatorCommandInterfaceTest,
+                         ::testing::Values(hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY,
+                                           hardware_interface::HW_IF_EFFORT));
+
+// A plugin actuator has a single ctrl input and cannot be told which command mode is active, so declaring more than one
+// command interface on its joint is rejected at init rather than silently picking one.
+TEST_F(MujocoSystemInterfaceTest, PluginActuatorWithMultipleCommandInterfacesFailsToInitialize)
+{
+  register_test_actuator_plugin();
+  write_plugin_actuator_test_model();
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["mujoco_model"] = kPluginActuatorTestModelPath;
+
+  hardware_interface::ComponentInfo joint_info;
+  joint_info.name = "plugin_joint";
+  for (const auto* name : { hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY })
+  {
+    hardware_interface::InterfaceInfo command_interface;
+    command_interface.name = name;
+    joint_info.command_interfaces.push_back(command_interface);
+  }
+  hardware_interface::InterfaceInfo state_interface;
+  state_interface.name = hardware_interface::HW_IF_POSITION;
+  joint_info.state_interfaces.push_back(state_interface);
+  hardware_info.joints.push_back(joint_info);
+
+  EXPECT_THROW(initialize_interface(hardware_info), std::runtime_error);
 }
 
 // Pins the read()-side handle sync: without it, this would observe NaN instead of qpos/qvel.
@@ -629,6 +787,100 @@ TEST_F(MujocoSystemInterfaceTest, MagnetometerSensorNoiseSupportsUniformDistribu
   EXPECT_NEAR(stats.stddev, kNoiseStdDev, kNoiseStdDev * 0.2);
 }
 
+TEST_F(MujocoSystemInterfaceTest, SensorUpdateRateHoldsValueBetweenSamples)
+{
+  // Both sensors map to the noisy MJCF magnetometer, so every refresh yields a fresh value. The one without
+  // `update_rate` must change on every read(); the 5 Hz one must hold its value until 0.2 s of sim time pass.
+  auto hardware_info = create_hardware_info();
+  hardware_info.sensors.push_back(make_magnetometer_sensor("magnetometer_every_read", "magnetometer_sensor_noisy"));
+  hardware_info.sensors.push_back(
+      make_magnetometer_sensor("magnetometer_5hz", "magnetometer_sensor_noisy", { { "update_rate", "5" } }));
+
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+  mjModel* model = nullptr;
+  mjData* data = nullptr;
+  ASSERT_TRUE(wait_until([&]() {
+    interface_->get_model(model);
+    interface_->get_data(data);
+    return model != nullptr && data != nullptr && data->time > 0.0;
+  })) << "Simulation did not start stepping";
+
+  const auto state_interfaces = export_state_interfaces();
+  ASSERT_EQ(state_interfaces.size(), 6u);
+
+  interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+  const double every_read_first = get_value(*state_interfaces[0]);
+  const double rate_limited_first = get_value(*state_interfaces[3]);
+  const double first_sample_time = data->time;
+
+  // Back-to-back reads land well within the 0.2 s period.
+  for (int i = 0; i < 5; ++i)
+  {
+    interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+    EXPECT_EQ(get_value(*state_interfaces[3]), rate_limited_first) << "Value must persist within the period";
+  }
+  EXPECT_NE(get_value(*state_interfaces[0]), every_read_first) << "Sensor without update_rate refreshes each read";
+
+  // get_data() hands back a snapshot, so re-fetch it to observe sim time advancing.
+  ASSERT_TRUE(wait_until([&]() {
+    interface_->get_data(data);
+    return data->time > first_sample_time + 0.25;
+  }));
+  interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+  EXPECT_NE(get_value(*state_interfaces[3]), rate_limited_first) << "Value must refresh once the period elapsed";
+}
+
+TEST_F(MujocoSystemInterfaceTest, SensorUpdateRateDefaultsToMjcfInterval)
+{
+#if mjVERSION_HEADER < 3012000
+  GTEST_SKIP() << "MJCF sensor interval requires MuJoCo >= 3.12.0";
+#else
+  // `interval` without `nsample` doesn't make MuJoCo hold the value, and MuJoCo never applies `noise`
+  // itself, so a held value here proves the interface gated on the MJCF interval (noise included).
+  const std::string model_path = "/tmp/test_mujoco_system_interface_interval_model.xml";
+  {
+    std::ofstream file(model_path);
+    file << R"(<mujoco><option timestep="0.002" magnetic="0.1 0.2 0.3"/>
+      <worldbody><body name="b" pos="0 0 1"><joint name="hinge" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" size="0.02" fromto="0 0 0 0.3 0 0" mass="1"/><site name="s"/></body></worldbody>
+      <sensor><magnetometer name="magnetometer_interval" site="s" noise="0.05" interval="0.2"/></sensor>
+    </mujoco>)";
+  }
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["mujoco_model"] = model_path;
+  hardware_info.sensors.push_back(make_magnetometer_sensor("magnetometer_interval", "magnetometer_interval"));
+
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+  std::filesystem::remove(model_path);
+
+  mjData* data = nullptr;
+  ASSERT_TRUE(wait_until([&]() {
+    interface_->get_data(data);
+    return data != nullptr && data->time > 0.0;
+  })) << "Simulation did not start stepping";
+
+  const auto state_interfaces = export_state_interfaces();
+  ASSERT_EQ(state_interfaces.size(), 3u);
+
+  interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+  const double first_value = get_value(*state_interfaces[0]);
+  const double first_sample_time = data->time;
+  for (int i = 0; i < 5; ++i)
+  {
+    interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+    EXPECT_EQ(get_value(*state_interfaces[0]), first_value) << "Value must persist within the MJCF interval";
+  }
+
+  ASSERT_TRUE(wait_until([&]() {
+    interface_->get_data(data);
+    return data->time > first_sample_time + 0.25;
+  }));
+  interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+  EXPECT_NE(get_value(*state_interfaces[0]), first_value) << "Value must refresh once the MJCF interval elapsed";
+#endif
+}
+
 TEST(GetNoiseDistributionTest, DefaultsToGaussianWhenParamAbsent)
 {
   hardware_interface::ComponentInfo sensor;
@@ -686,6 +938,65 @@ TEST(AddSensorNoiseTest, GaussianQuaternionRemainsNormalized)
   Eigen::Quaterniond value(1.0, 0.0, 0.0, 0.0);
   mujoco_ros2_control::add_sensor_noise(value, 0.2, mujoco_ros2_control::NoiseDistribution::kGaussian, rng);
   EXPECT_NEAR(value.norm(), 1.0, 1e-9);
+}
+
+// Steps a 200 Hz loop (accumulating time the way the physics loop does) and returns the cycle indices at
+// which the gate allowed a refresh.
+std::vector<int> due_cycles(mujoco_ros2_control::SensorUpdateRate& rate, int cycles, double start_time = 0.0)
+{
+  std::vector<int> due;
+  double time = start_time;
+  for (int i = 0; i < cycles; ++i, time += 0.005)
+  {
+    if (rate.is_update_due(time))
+    {
+      due.push_back(i);
+    }
+  }
+  return due;
+}
+
+TEST(SensorUpdateRateTest, UnsetRateUpdatesEveryCycle)
+{
+  mujoco_ros2_control::SensorUpdateRate rate;
+  EXPECT_EQ(due_cycles(rate, 25).size(), 25u);
+}
+
+TEST(SensorUpdateRateTest, TwentyHzAtTwoHundredHzUpdatesEveryTenCycles)
+{
+  mujoco_ros2_control::SensorUpdateRate rate{ 1.0 / 20.0 };
+  EXPECT_EQ(due_cycles(rate, 41), (std::vector<int>{ 0, 10, 20, 30, 40 }));
+}
+
+TEST(SensorUpdateRateTest, NonDivisibleRateKeepsAverageFrequency)
+{
+  // 30 Hz does not divide 200 Hz; the gate must not round the period up to 7 cycles (28.6 Hz).
+  mujoco_ros2_control::SensorUpdateRate rate{ 1.0 / 30.0 };
+  EXPECT_EQ(due_cycles(rate, 200).size(), 30u);
+}
+
+TEST(GetSensorUpdatePeriodTest, ParsesRateAndFallsBackToEveryCycle)
+{
+  hardware_interface::ComponentInfo sensor;
+  EXPECT_EQ(mujoco_ros2_control::get_sensor_update_period(sensor), 0.0);
+  sensor.parameters["update_rate"] = "20";
+  EXPECT_DOUBLE_EQ(mujoco_ros2_control::get_sensor_update_period(sensor), 0.05);
+  for (const auto* invalid : { "0", "-5", "fast", "" })
+  {
+    sensor.parameters["update_rate"] = invalid;
+    EXPECT_EQ(mujoco_ros2_control::get_sensor_update_period(sensor), 0.0) << "update_rate=" << invalid;
+  }
+}
+
+TEST(GetSensorUpdatePeriodTest, FallsBackToMjcfIntervalWhenUpdateRateUnsetOrInvalid)
+{
+  hardware_interface::ComponentInfo sensor;
+  EXPECT_DOUBLE_EQ(mujoco_ros2_control::get_sensor_update_period(sensor, 0.2), 0.2);
+  sensor.parameters["update_rate"] = "fast";
+  EXPECT_DOUBLE_EQ(mujoco_ros2_control::get_sensor_update_period(sensor, 0.2), 0.2);
+  // An explicit update_rate takes precedence over the MJCF interval.
+  sensor.parameters["update_rate"] = "20";
+  EXPECT_DOUBLE_EQ(mujoco_ros2_control::get_sensor_update_period(sensor, 0.2), 0.05);
 }
 
 TEST(AddSensorNoiseTest, UniformZeroStdDevIsNoOp)
