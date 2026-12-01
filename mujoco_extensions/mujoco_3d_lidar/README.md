@@ -15,7 +15,7 @@ The sensor is parametrizable with the following:
 4. Vertical field-of-view(`fov[1]`). _positive float in (0, $\pi$] radians_
 5. Maximum Range. _positive float greater than 0.0 (m)_
 6. Minimum Range. _positive float greater than 0.0 (m)_ (Optional, defaults to 0.0)
-7. Update Rate. _positive float greater than 0.0 (Hz)_ (Optional, defaults to 0.0)
+7. Update Rate. _float greater than or equal to 0.0 (Hz)_ (Optional, defaults to 1.0; 0.0 updates every timestep)
     * **Note**. This may be removed in future versions after the [interval attribute](https://mujoco.readthedocs.io/en/stable/modeling.html#sensors) is available for sensors.
 8. Async. _boolean int (0 for false, non-zero for true)_ (Optional, defaults to 0)
 9. Geom Group(s). _space-separated list of integers in [0, 5]_ (Optional, defaults to unset, which raycasts against every group)
