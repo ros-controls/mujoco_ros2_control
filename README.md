@@ -35,9 +35,11 @@ or install prebuilt binaries (if available for your distribution).
 
   ```bash
   # from workspace root (this repository is typically inside a ROS 2 workspace)
-  colcon build --symlink-install --packages-select mujoco_ros2_control* \
+  colcon build --symlink-install --packages-up-to mujoco_ros2_control_demos \
     --cmake-args -DCMAKE_BUILD_TYPE=Release
   ```
+
+  This builds the demo package and its dependencies available in the workspace.
 
   3. Source the workspace and run a demo:
 
@@ -71,7 +73,7 @@ See [mujoco_ros2_control/README.md](./mujoco_ros2_control/README.md) for detaile
 
 Supported ROS 2 distributions
 - The project is developed and tested against multiple ROS 2 distributions.
-  This README includes basic notes for: `Humble`, `Jazzy`, `Kilted`, `Lyrical`, and `Rolling`.
+  This README includes basic notes for: `Humble`, `Jazzy`, `Lyrical`, and `Rolling`.
 
 ### Support matrix
 
@@ -79,7 +81,6 @@ Supported ROS 2 distributions
 | --- | --- |
 | Humble | Supported |
 | Jazzy | Supported |
-| Kilted | Supported |
 | Lyrical | Supported |
 | Rolling | Supported (development) |
 
