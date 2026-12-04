@@ -5,7 +5,7 @@
         joint1:
           p: 15000.0
           i: 0.0
-          d: 1000.0
+          d: 400.0
           u_clamp_max: 10000.0
           u_clamp_min: -10000.0
           i_clamp_max: 1000.0

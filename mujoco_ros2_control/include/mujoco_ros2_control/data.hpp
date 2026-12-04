@@ -56,6 +56,40 @@ enum class ActuatorType
 };
 
 /**
+ * Selects how actuators with a position PID compute the derivative term. Chosen hardware-wide
+ * via the top-level `position_pid_type` parameter ("derivative_on_error" (default) or "derivative_on_measurement"):
+ *  - kDerivativeOnError: the PID controller differentiates the position error itself from successive samples.
+ *  - kDerivativeOnMeasurement: the error's derivative is supplied directly as the negated feedback velocity.
+ * Velocity PID is unaffected either way.
+ */
+enum class PidType
+{
+  kDerivativeOnError,
+  kDerivativeOnMeasurement,
+};
+
+/**
+ * Selects the shape of the noise sampled by `add_sensor_noise()`. Chosen per ros2_control component (sensor or
+ * joint) via the `noise_distribution` parameter ("gaussian" (default) or "uniform"); MJCF's `noise` attribute has
+ * no equivalent concept, since MuJoCo only ever means "standard deviation of a zero-mean Gaussian" by it.
+ */
+enum class NoiseDistribution
+{
+  kGaussian,
+  kUniform,
+};
+
+/**
+ * Per-component noise shape + RNG, shared by every noise-bearing field of that component. Bundled together since
+ * a component's fields are always sampled with the same distribution and draw from the same RNG stream.
+ */
+struct NoiseState
+{
+  NoiseDistribution distribution = NoiseDistribution::kGaussian;
+  std::mt19937 rng{ std::random_device{}() };
+};
+
+/**
  * Data structure for each command/state interface.
  */
 struct InterfaceData
@@ -92,6 +126,8 @@ struct InterfaceData
  * @param is_effort_control_enabled Boolean flag indicating if effort control is enabled.
  * @param has_pos_pid Boolean flag indicating if a position PID controller is configured.
  * @param has_vel_pid Boolean flag indicating if a velocity PID controller is configured.
+ * @param velocity_noise_stddev Standard deviation of zero-mean noise added to the velocity on the ROS side.
+ * @param velocity_noise Shape and RNG used to sample velocity_noise_stddev.
  */
 struct MuJoCoActuatorData
 {
@@ -106,6 +142,9 @@ struct MuJoCoActuatorData
   int mj_pos_adr = -1;
   int mj_vel_adr = -1;
   int mj_actuator_id = -1;
+
+  double velocity_noise_stddev = 0.0;
+  NoiseState velocity_noise;
 
   // Booleans record whether or not we should be writing commands to these interfaces
   // based on if they have been claimed.
@@ -237,27 +276,6 @@ struct SensorUpdateRate
     }
     return true;
   }
-};
-
-/**
- * Selects the shape of the noise sampled by `add_sensor_noise()`. Chosen per ros2_control sensor via the
- * `noise_distribution` parameter ("gaussian" (default) or "uniform"); MJCF's `noise` attribute has no
- * equivalent concept, since MuJoCo only ever means "standard deviation of a zero-mean Gaussian" by it.
- */
-enum class NoiseDistribution
-{
-  kGaussian,
-  kUniform,
-};
-
-/**
- * Per-sensor noise shape + RNG, shared by every noise-bearing field of a sensor. Bundled together since a
- * sensor's fields are always sampled with the same distribution and draw from the same RNG stream.
- */
-struct NoiseState
-{
-  NoiseDistribution distribution = NoiseDistribution::kGaussian;
-  std::mt19937 rng{ std::random_device{}() };
 };
 
 /**
