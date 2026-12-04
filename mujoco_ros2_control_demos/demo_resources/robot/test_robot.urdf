@@ -3,8 +3,7 @@
 
   <!-- Whether or not to use PID control -->
   <xacro:arg name="use_pid" default="false"/>
-  <!-- Only relevant when use_pid is true: how position PID controllers compute their derivative term,
-       "derivative_on_error" (default) or "derivative_on_measurement". See docs/hardware_interface.rst. -->
+  <!-- Only relevant when use_pid is true: how position PID controllers compute their derivative term -->
   <xacro:arg name="position_pid_type" default="derivative_on_error"/>
   <xacro:arg name="headless" default="false"/>
   <xacro:arg name="use_mjcf_from_topic" default="false"/>

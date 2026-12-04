@@ -133,6 +133,7 @@ def generate_launch_description():
         default_value="derivative_on_error",
         description="How position PID controllers compute their derivative term: "
         "'derivative_on_error' or 'derivative_on_measurement'",
+        choices=["derivative_on_error", "derivative_on_measurement"],
     )
 
     return LaunchDescription(
