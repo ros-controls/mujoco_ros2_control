@@ -53,13 +53,30 @@ get_sensor_from_info(const hardware_interface::HardwareInfo& hardware_info, cons
 }
 
 /**
- * @brief Returns the value of a sensor-level `<param>` (from the sensor's own ComponentInfo), or a default
- * value if the sensor has no such parameter set.
+ * @brief Returns the joint's component info for the provided joint name, if it exists in the ros2_control
+ * hardware description.
  */
-inline std::string get_sensor_parameter_or(const hardware_interface::ComponentInfo& sensor, const std::string& key,
-                                           const std::string& default_value)
+inline std::optional<hardware_interface::ComponentInfo>
+get_joint_from_info(const hardware_interface::HardwareInfo& hardware_info, const std::string& name)
 {
-  if (auto it = sensor.parameters.find(key); it != sensor.parameters.end())
+  for (const auto& joint : hardware_info.joints)
+  {
+    if (joint.name == name)
+    {
+      return joint;
+    }
+  }
+  return std::nullopt;
+}
+
+/**
+ * @brief Returns the value of a component-level `<param>` (from a sensor's or joint's own ComponentInfo), or
+ * a default value if the component has no such parameter set.
+ */
+inline std::string get_component_parameter_or(const hardware_interface::ComponentInfo& component,
+                                              const std::string& key, const std::string& default_value)
+{
+  if (auto it = component.parameters.find(key); it != component.parameters.end())
   {
     return it->second;
   }
@@ -67,13 +84,13 @@ inline std::string get_sensor_parameter_or(const hardware_interface::ComponentIn
 }
 
 /**
- * @brief Reads the sensor's `noise_distribution` parameter ("gaussian" (default) or "uniform").
+ * @brief Reads the component's `noise_distribution` parameter ("gaussian" (default) or "uniform").
  * A value that is neither (including a typo) logs a warning and is treated as Gaussian; an absent
  * parameter is treated as Gaussian silently.
  */
-inline NoiseDistribution get_noise_distribution(const hardware_interface::ComponentInfo& sensor)
+inline NoiseDistribution get_noise_distribution(const hardware_interface::ComponentInfo& component)
 {
-  const std::string value = get_sensor_parameter_or(sensor, "noise_distribution", "gaussian");
+  const std::string value = get_component_parameter_or(component, "noise_distribution", "gaussian");
   if (value != "gaussian" && value != "uniform")
   {
     RCLCPP_WARN(rclcpp::get_logger("mujoco_ros2_control"),
@@ -229,6 +246,19 @@ inline void add_sensor_noise(Eigen::Quaterniond& value, double stddev, NoiseDist
 }
 
 /**
+ * @brief Adds zero-mean noise to a scalar value in place (e.g. a joint's exported HW_IF_VELOCITY state).
+ * No-op if `stddev` is not positive.
+ */
+inline void add_sensor_noise(double& value, double stddev, NoiseDistribution distribution, std::mt19937& rng)
+{
+  if (stddev <= 0.0)
+  {
+    return;
+  }
+  value += detail::sample_noise<1>(stddev, distribution, rng)[0];
+}
+
+/**
  * @brief Convenience overloads taking a sensor's bundled NoiseState instead of a separate
  * distribution/rng pair.
  */
@@ -238,6 +268,11 @@ inline void add_sensor_noise(Eigen::Vector3d& value, double stddev, NoiseState& 
 }
 
 inline void add_sensor_noise(Eigen::Quaterniond& value, double stddev, NoiseState& noise)
+{
+  add_sensor_noise(value, stddev, noise.distribution, noise.rng);
+}
+
+inline void add_sensor_noise(double& value, double stddev, NoiseState& noise)
 {
   add_sensor_noise(value, stddev, noise.distribution, noise.rng);
 }
