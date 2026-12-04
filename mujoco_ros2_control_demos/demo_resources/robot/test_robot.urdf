@@ -3,6 +3,9 @@
 
   <!-- Whether or not to use PID control -->
   <xacro:arg name="use_pid" default="false"/>
+  <!-- Only relevant when use_pid is true: how position PID controllers compute their derivative term,
+       "derivative_on_error" (default) or "derivative_on_measurement". See docs/hardware_interface.rst. -->
+  <xacro:arg name="position_pid_type" default="derivative_on_error"/>
   <xacro:arg name="headless" default="false"/>
   <xacro:arg name="use_mjcf_from_topic" default="false"/>
   <xacro:arg name="use_transmissions" default="false"/>
@@ -312,6 +315,7 @@
       <!-- Conditional mujoco_model parameter based on use_pid -->
       <xacro:if value="$(arg use_pid)">
         <param name="pids_config_file">$(find mujoco_ros2_control_demos)/config/mujoco_pid.yaml</param>
+        <param name="position_pid_type">$(arg position_pid_type)</param>
       </xacro:if>
 
       <xacro:unless value="$(arg use_mjcf_from_topic)">

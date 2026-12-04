@@ -66,7 +66,8 @@ Demonstrates PID controllers with motor actuators for velocity/effort control mo
 **Resources:** ``demo_resources/pid_control/test_robot_pid.xml``, ``config/mujoco_pid.yaml``
 
 Refer to :doc:`../../mujoco_ros2_control/docs/hardware_interface` for the full set of hardware-interface
-parameters, including ``pids_config_file``.
+parameters, including ``pids_config_file`` and ``position_pid_type`` (selects how position PID controllers compute
+their derivative term).
 
 
 Tutorial 4: Transmissions
