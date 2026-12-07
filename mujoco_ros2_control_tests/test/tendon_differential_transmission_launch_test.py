@@ -119,6 +119,14 @@ class TestTendonActuatorsInDifferentialTransmission(unittest.TestCase):
             return None
         return [getattr(msg, field)[msg.name.index(name)] for name in names]
 
+    def assert_values(self, msg, field, names, expected, delta):
+        values = self.get_values(msg, field, names)
+        self.assertIsNotNone(values, f"No {field} state received for {names}")
+        for name, value, expected_value in zip(names, values, expected):
+            self.assertAlmostEqual(
+                value, expected_value, delta=delta, msg=f"'{name}' {field} is {value}, expected {expected_value}"
+            )
+
     def test_node_start(self):
         check_node_running(self.node, "robot_state_publisher")
 
@@ -163,36 +171,12 @@ class TestTendonActuatorsInDifferentialTransmission(unittest.TestCase):
         self.spin_until(lambda: self._latest_js is not None and self._latest_actuator_js is not None, timeout=5.0)
 
         # The tendon actuators report the tendon lengths.
-        expected_lengths = tendon_lengths(TARGETS)
-        lengths = self.get_values(self._latest_actuator_js, "position", TENDONS)
-        self.assertIsNotNone(lengths, "No state received for the tendon actuators")
-        for tendon, length, expected in zip(TENDONS, lengths, expected_lengths):
-            self.assertAlmostEqual(
-                length,
-                expected,
-                delta=POSITION_TOLERANCE,
-                msg=f"Tendon actuator '{tendon}' reads {length}, expected {expected}",
-            )
+        self.assert_values(self._latest_actuator_js, "position", TENDONS, tendon_lengths(TARGETS), POSITION_TOLERANCE)
 
         # At rest each joint carries its body's weight, read through the transmission from the
         # forces the actuators apply along their tendons.
         expected_joint_efforts = [m * GRAVITY for m in MASSES]
-        joint_efforts = self.get_values(self._latest_js, "effort", JOINTS)
-        self.assertIsNotNone(joint_efforts, "No joint state received")
-        for joint, effort, expected in zip(JOINTS, joint_efforts, expected_joint_efforts):
-            self.assertAlmostEqual(
-                effort,
-                expected,
-                delta=EFFORT_TOLERANCE,
-                msg=f"Joint '{joint}' effort is {effort}, expected {expected}",
-            )
-
-        expected_forces = tendon_forces(expected_joint_efforts)
-        forces = self.get_values(self._latest_actuator_js, "effort", TENDONS)
-        for tendon, force, expected in zip(TENDONS, forces, expected_forces):
-            self.assertAlmostEqual(
-                force,
-                expected,
-                delta=EFFORT_TOLERANCE,
-                msg=f"Tendon actuator '{tendon}' effort is {force}, expected {expected}",
-            )
+        self.assert_values(self._latest_js, "effort", JOINTS, expected_joint_efforts, EFFORT_TOLERANCE)
+        self.assert_values(
+            self._latest_actuator_js, "effort", TENDONS, tendon_forces(expected_joint_efforts), EFFORT_TOLERANCE
+        )

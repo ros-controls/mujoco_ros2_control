@@ -285,7 +285,6 @@ Such an actuator can be the actuator of a ``ros2_control`` transmission, for exa
 
 with a ``transmission_interface/DifferentialTransmission`` from ``diff_actuator_1`` and ``diff_actuator_2`` to ``joint1`` and ``joint2``
 (joint reductions 2 and 0.5).
-The joints get their state from the motors through the transmission, and their commands reach the motors through it.
 
 Sensors
 -------

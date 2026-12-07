@@ -165,30 +165,27 @@ ActuatorType getActuatorType(const mjModel* mj_model, int mujoco_actuator_id)
  */
 int get_actuator_id(const std::string& actuator_name, const mjModel* mj_model)
 {
-  // First interpret the name as a JOINT and look for an actuator that drives it.
-  const int joint_id = mj_name2id(mj_model, mjtObj::mjOBJ_JOINT, actuator_name.c_str());
-  if (joint_id != -1)
-  {
-    for (int i = 0; i < mj_model->nu; ++i)
+  // The first actuator whose transmission targets the object of this type named actuator_name, -1 if none.
+  const auto find_actuator_driving = [&](mjtObj obj_type, int trn_type) {
+    const int target_id = mj_name2id(mj_model, obj_type, actuator_name.c_str());
+    for (int i = 0; target_id != -1 && i < mj_model->nu; ++i)
     {
-      if (mj_model->actuator_trntype[i] == mjTRN_JOINT && mj_model->actuator_trnid[2 * i] == joint_id)
+      if (mj_model->actuator_trntype[i] == trn_type && mj_model->actuator_trnid[2 * i] == target_id)
       {
         return i;
       }
     }
-  }
+    return -1;
+  };
 
-  // Then as a TENDON, the same way.
-  const int tendon_id = mj_name2id(mj_model, mjtObj::mjOBJ_TENDON, actuator_name.c_str());
-  if (tendon_id != -1)
+  // First interpret the name as a JOINT and look for an actuator that drives it, then as a TENDON.
+  if (const int id = find_actuator_driving(mjOBJ_JOINT, mjTRN_JOINT); id != -1)
   {
-    for (int i = 0; i < mj_model->nu; ++i)
-    {
-      if (mj_model->actuator_trntype[i] == mjTRN_TENDON && mj_model->actuator_trnid[2 * i] == tendon_id)
-      {
-        return i;
-      }
-    }
+    return id;
+  }
+  if (const int id = find_actuator_driving(mjOBJ_TENDON, mjTRN_TENDON); id != -1)
+  {
+    return id;
   }
 
   // Otherwise interpret the name directly as an actuator name.
@@ -203,10 +200,26 @@ int get_actuator_id(const std::string& actuator_name, const mjModel* mj_model)
  */
 bool is_fixed_tendon(const mjModel* mj_model, int tendon_id)
 {
+  // MuJoCo's compiler only accepts a path starting with a joint if all of it is joints
+  return mj_model->wrap_type[mj_model->tendon_adr[tendon_id]] == mjWRAP_JOINT;
+}
+
+/**
+ * @brief A fixed tendon's length or velocity as MuJoCo computes it: its joints' coordinates or velocities weighted by
+ * their coefficients.
+ * @param q Generalized positions or velocities to read from.
+ * @param jnt_adr Address of each joint in q: mjModel->jnt_qposadr or mjModel->jnt_dofadr.
+ */
+double fixed_tendon_sum(const mjModel* mj_model, int tendon_id, const mjtNum* q, const int* jnt_adr)
+{
   const int first = mj_model->tendon_adr[tendon_id];
   const int last = first + mj_model->tendon_num[tendon_id];
-  return last > first && std::all_of(mj_model->wrap_type + first, mj_model->wrap_type + last,
-                                     [](int wrap_type) { return wrap_type == mjWRAP_JOINT; });
+  double sum = 0.0;
+  for (int w = first; w < last; ++w)
+  {
+    sum += mj_model->wrap_prm[w] * q[jnt_adr[mj_model->wrap_objid[w]]];
+  }
+  return sum;
 }
 
 /**
@@ -221,15 +234,7 @@ double get_actuator_position(const mjModel* mj_model, const MuJoCoActuatorData& 
   {
     return qpos[actuator.mj_pos_adr];
   }
-  // As MuJoCo computes it: the joints' coordinates weighted by their coefficients
-  const int first = mj_model->tendon_adr[actuator.mj_tendon_id];
-  const int last = first + mj_model->tendon_num[actuator.mj_tendon_id];
-  double length = 0.0;
-  for (int w = first; w < last; ++w)
-  {
-    length += mj_model->wrap_prm[w] * qpos[mj_model->jnt_qposadr[mj_model->wrap_objid[w]]];
-  }
-  return length;
+  return fixed_tendon_sum(mj_model, actuator.mj_tendon_id, qpos, mj_model->jnt_qposadr);
 }
 
 /**
@@ -244,14 +249,7 @@ double get_actuator_velocity(const mjModel* mj_model, const MuJoCoActuatorData& 
   {
     return qvel[actuator.mj_vel_adr];
   }
-  const int first = mj_model->tendon_adr[actuator.mj_tendon_id];
-  const int last = first + mj_model->tendon_num[actuator.mj_tendon_id];
-  double velocity = 0.0;
-  for (int w = first; w < last; ++w)
-  {
-    velocity += mj_model->wrap_prm[w] * qvel[mj_model->jnt_dofadr[mj_model->wrap_objid[w]]];
-  }
-  return velocity;
+  return fixed_tendon_sum(mj_model, actuator.mj_tendon_id, qvel, mj_model->jnt_dofadr);
 }
 
 /**
@@ -1505,18 +1503,18 @@ bool MujocoSystemInterface::register_mujoco_actuators()
       // For tendon actuators, look up a joint with the same name as the actuator!
       // This is hacky but essentially what happened before the transmissions change, which was also hacky.
       int joint_id = mj_name2id(simulation_->model(), mjOBJ_JOINT, act_name);
+      const char* tendon_name = mj_id2name(simulation_->model(), mjOBJ_TENDON, target_id);
       if (joint_id != -1)
       {
         target_id = joint_id;
         actuator_data.joint_name = std::string(act_name);
         RCLCPP_INFO(get_logger(), "Registering MuJoCo tendon actuator '%s' using joint state", act_name);
       }
-      else if (is_fixed_tendon(simulation_->model(), target_id) &&
-               mj_id2name(simulation_->model(), mjOBJ_TENDON, target_id))
+      else if (tendon_name && is_fixed_tendon(simulation_->model(), target_id))
       {
         // Otherwise an actuator on a fixed tendon goes by the tendon's name and has the tendon's state, so it can be
         // a transmission's actuator, e.g. one of the two motors of a differential
-        actuator_data.joint_name = std::string(mj_id2name(simulation_->model(), mjOBJ_TENDON, target_id));
+        actuator_data.joint_name = std::string(tendon_name);
         actuator_data.mj_tendon_id = target_id;
         RCLCPP_INFO(get_logger(), "Registering MuJoCo actuator '%s' for fixed tendon '%s'", act_name,
                     actuator_data.joint_name.c_str());
