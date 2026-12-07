@@ -1,0 +1,42 @@
+<mujoco model="tendon_differential_transmission_robot">
+  <compiler angle="radian"/>
+  <!-- Gravity on: at rest each joint carries its body's weight, so the joint efforts read through
+       the transmission must equal m*g. That checks the tendon actuators' effort state. -->
+  <option gravity="0 0 -9.81" timestep="0.001" integrator="implicitfast">
+    <flag contact="disable"/>
+  </option>
+
+  <worldbody>
+    <body name="link_a" pos="-0.1 0 0">
+      <inertial pos="0 0 0" mass="0.5" diaginertia="0.001 0.001 0.001"/>
+      <joint name="joint_a" type="slide" axis="0 0 1" range="-0.5 0.5" damping="5.0"/>
+      <geom name="link_a_geom" type="box" size="0.02 0.02 0.02" rgba="0.8 0.4 0.1 1"/>
+    </body>
+    <body name="link_b" pos="0.1 0 0">
+      <inertial pos="0 0 0" mass="0.2" diaginertia="0.001 0.001 0.001"/>
+      <joint name="joint_b" type="slide" axis="0 0 1" range="-0.5 0.5" damping="5.0"/>
+      <geom name="link_b_geom" type="box" size="0.02 0.02 0.02" rgba="0.1 0.4 0.8 1"/>
+    </body>
+  </worldbody>
+
+  <!-- A differential: each motor drives a fixed combination of both joints. The coefficients are
+       the joint reductions of the DifferentialTransmission in the URDF (2.0 and 0.5), with the
+       second joint's sign flipped for the second motor. The tendons are named like the
+       transmission's actuators, and no joint has those names. -->
+  <tendon>
+    <fixed name="diff_actuator_1">
+      <joint joint="joint_a" coef="2.0"/>
+      <joint joint="joint_b" coef="0.5"/>
+    </fixed>
+    <fixed name="diff_actuator_2">
+      <joint joint="joint_a" coef="2.0"/>
+      <joint joint="joint_b" coef="-0.5"/>
+    </fixed>
+  </tendon>
+
+  <actuator>
+    <!-- Named unlike the tendons, so that the actuators can only be found through them. -->
+    <position name="diff_motor_1" tendon="diff_actuator_1" kp="5000" dampratio="1"/>
+    <position name="diff_motor_2" tendon="diff_actuator_2" kp="5000" dampratio="1"/>
+  </actuator>
+</mujoco>

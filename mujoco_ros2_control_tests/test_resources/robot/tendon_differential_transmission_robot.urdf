@@ -1,0 +1,97 @@
+<?xml version="1.0"?>
+<!--
+  Fixture: joints 'joint_a' and 'joint_b' are driven by two MuJoCo actuators on fixed tendons
+  through a DifferentialTransmission. The transmission's actuators are the tendons, by name.
+  See tendon_differential_transmission_launch_test.py.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="tendon_differential_transmission_robot">
+  <xacro:arg name="headless" default="true"/>
+
+  <link name="world"/>
+
+  <link name="link_a">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0.001" ixy="0.0" ixz="0.0" iyy="0.001" iyz="0.0" izz="0.001"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <box size="0.04 0.04 0.04"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <link name="link_b">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.2"/>
+      <inertia ixx="0.001" ixy="0.0" ixz="0.0" iyy="0.001" iyz="0.0" izz="0.001"/>
+    </inertial>
+    <visual>
+      <geometry>
+        <box size="0.04 0.04 0.04"/>
+      </geometry>
+    </visual>
+  </link>
+
+  <joint name="joint_a" type="prismatic">
+    <parent link="world"/>
+    <child link="link_a"/>
+    <origin xyz="-0.1 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-0.5" upper="0.5" velocity="1.0" effort="100.0"/>
+  </joint>
+
+  <joint name="joint_b" type="prismatic">
+    <parent link="world"/>
+    <child link="link_b"/>
+    <origin xyz="0.1 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-0.5" upper="0.5" velocity="1.0" effort="100.0"/>
+  </joint>
+
+  <ros2_control name="MujocoSystem" type="system">
+    <hardware>
+      <plugin>mujoco_ros2_control/MujocoSystemInterface</plugin>
+      <param name="mujoco_model">
+        $(find mujoco_ros2_control_tests)/test_resources/scenes/tendon_differential_transmission_scene.xml
+      </param>
+      <param name="sim_speed_factor">1.0</param>
+      <param name="headless">$(arg headless)</param>
+    </hardware>
+
+    <joint name="joint_a">
+      <command_interface name="position"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+
+    <joint name="joint_b">
+      <command_interface name="position"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+
+    <!-- The joint reductions are the tendon coefficients in the MJCF. -->
+    <transmission name="differential_trans">
+      <plugin>transmission_interface/DifferentialTransmission</plugin>
+      <joint name="joint_a" role="joint1">
+        <mechanical_reduction>2.0</mechanical_reduction>
+        <offset>0.0</offset>
+      </joint>
+      <joint name="joint_b" role="joint2">
+        <mechanical_reduction>0.5</mechanical_reduction>
+        <offset>0.0</offset>
+      </joint>
+      <actuator name="diff_actuator_1" role="actuator1"/>
+      <actuator name="diff_actuator_2" role="actuator2"/>
+    </transmission>
+  </ros2_control>
+</robot>
