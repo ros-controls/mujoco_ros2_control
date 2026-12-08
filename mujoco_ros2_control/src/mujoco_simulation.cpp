@@ -1675,15 +1675,16 @@ void MujocoSimulation::physics_loop()
             else
             {
               sim_->AddToHistory();
-              pending_steps_.fetch_sub(1);
               step_count_.fetch_add(1);
-              steps_cv_.notify_all();
+              {
+                // Ensure we can never decrement past 0, which can happen if an abort zeros out the count
+                const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+                if (pending_steps_.load() > 0 && pending_steps_.fetch_sub(1) == 1)
+                {
+                  steps_cv_.notify_all();
+                }
+              }
               update_sim_display();
-            }
-
-            if (pending_steps_.load() == 0)
-            {
-              sim_->speed_changed = true;
             }
           }
           else

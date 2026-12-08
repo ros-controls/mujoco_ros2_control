@@ -262,8 +262,8 @@ protected:
   {
     if (!step_client_)
     {
-      step_client_ = create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() +
-                                                                                  "/step_simulation");
+      step_client_ =
+          create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() + "/step_simulation");
       step_client_->wait_for_service(std::chrono::seconds(5));
     }
     auto req = std::make_shared<mujoco_ros2_control_msgs::srv::StepSimulation::Request>();
