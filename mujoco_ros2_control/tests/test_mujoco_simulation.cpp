@@ -371,6 +371,48 @@ TEST_F(MujocoSimulationTest, PauseStepUnpause)
       << "Time should advance after unpausing";
 }
 
+TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)
+{
+  // Ensures that shutdowns are clean even if there are pending steps in the physics simulation loop.
+  ASSERT_TRUE(initialize_sim());
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([this]() { return sim_->data()->time > 0.0; })) << "Simulation did not start stepping";
+
+  const std::string ns = std::string(node_->get_fully_qualified_name());
+  auto pause_client = create_client<mujoco_ros2_control_msgs::srv::SetPause>(ns + "/set_pause");
+  auto step_client = create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(ns + "/step_simulation");
+  ASSERT_TRUE(pause_client->wait_for_service(std::chrono::seconds(5)));
+  ASSERT_TRUE(step_client->wait_for_service(std::chrono::seconds(5)));
+
+  auto set_paused = [&](bool paused) {
+    auto req = std::make_shared<mujoco_ros2_control_msgs::srv::SetPause::Request>();
+    req->paused = paused;
+    auto future = pause_client->async_send_request(req);
+    return future.wait_for(std::chrono::seconds(5)) == std::future_status::ready && future.get()->success;
+  };
+
+  ASSERT_TRUE(set_paused(true));
+  ASSERT_TRUE(wait_for_pause());
+
+  // Definitely more steps than are possible to run during the tests... so this should leave things running
+  auto step_req = std::make_shared<mujoco_ros2_control_msgs::srv::StepSimulation::Request>();
+  step_req->steps = 100000;
+  auto step_future = step_client->async_send_request(step_req);
+  const uint64_t before = sim_->step_count();
+  ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > before + 10; })) << "Steps were not executed";
+
+  sim_->shutdown();
+
+  const bool returned = step_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  if (!returned)
+  {
+    // Release the stuck callback so TearDown does not wait out the step timeout.
+    set_paused(false);
+  }
+  ASSERT_TRUE(returned) << "step_simulation still blocked after shutdown()";
+  EXPECT_FALSE(step_future.get()->success);
+}
+
 TEST_F(MujocoSimulationTest, ResetWorldTest)
 {
   ASSERT_TRUE(initialize_sim());
