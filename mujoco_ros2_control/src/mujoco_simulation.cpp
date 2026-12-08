@@ -1034,11 +1034,7 @@ void MujocoSimulation::set_pause_callback(const std::shared_ptr<mujoco_ros2_cont
     // immediately rather than waiting for the physics loop to detect the transition.
     // This ensures step_simulation_callback unblocks and frees its executor thread
     // without any additional latency.
-    const uint32_t pending = abort_pending_steps(false);
-    if (pending > 0)
-    {
-      RCLCPP_WARN(get_logger(), "Resuming simulation while %u step(s) were pending; aborting.", pending);
-    }
+    abort_pending_steps(false);
   }
 
   response->success = true;
@@ -1293,7 +1289,7 @@ void MujocoSimulation::apply_joint_state_overrides(const sensor_msgs::msg::Joint
   }
 }
 
-uint32_t MujocoSimulation::abort_pending_steps(bool diverged)
+void MujocoSimulation::abort_pending_steps(bool diverged)
 {
   uint32_t pending;
   {
@@ -1306,8 +1302,11 @@ uint32_t MujocoSimulation::abort_pending_steps(bool diverged)
       (diverged ? step_diverged_ : steps_interrupted_).store(true);
     }
   }
-  steps_cv_.notify_all();
-  return pending;
+  if (pending > 0)
+  {
+    RCLCPP_WARN(get_logger(), "Aborting %u pending simulation step(s).", pending);
+    steps_cv_.notify_all();
+  }
 }
 
 bool MujocoSimulation::set_free_joint_states(
@@ -1517,11 +1516,7 @@ void MujocoSimulation::physics_loop()
         {
           // If the sim was unpaused while a StepSimulation call was in progress,
           // abort the remaining pending steps so the service call unblocks cleanly.
-          const uint32_t pending = abort_pending_steps(false);
-          if (pending > 0)
-          {
-            RCLCPP_WARN(get_logger(), "Simulation resumed while %u step(s) were still pending; aborting.", pending);
-          }
+          abort_pending_steps(false);
 
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
           {
@@ -1655,7 +1650,6 @@ void MujocoSimulation::physics_loop()
           // Translate keyboard 'S' presses into single pending steps.
           if (keyboard_step_requested_.exchange(false))
           {
-            step_diverged_.store(false);
             pending_steps_.fetch_add(1);
           }
 

@@ -467,9 +467,8 @@ private:
 
   /**
    * Helper function to handle existing simulation stepping, if required during an interrupt.
-   * @returns The number of pending steps
    */
-  uint32_t abort_pending_steps(bool diverged);
+  void abort_pending_steps(bool diverged);
 
   // Service callbacks
   void reset_world_callback(const std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Request> request,
