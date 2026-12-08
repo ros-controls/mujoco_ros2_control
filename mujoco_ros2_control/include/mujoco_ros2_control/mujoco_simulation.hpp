@@ -465,6 +465,12 @@ private:
    */
   void apply_joint_state_overrides(const sensor_msgs::msg::JointState& joint_state);
 
+  /**
+   * Helper function to handle existing simulation stepping, if required during an interrupt.
+   * @returns The number of pending steps
+   */
+  uint32_t abort_pending_steps(bool diverged);
+
   // Service callbacks
   void reset_world_callback(const std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Request> request,
                             std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Response> response);

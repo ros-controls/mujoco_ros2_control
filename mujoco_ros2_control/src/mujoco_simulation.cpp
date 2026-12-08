@@ -868,6 +868,9 @@ void MujocoSimulation::shutdown()
     sim_->exitrequest.store(true);
     sim_->run = false;
 
+    // Unblock any pending step_simulation call so its executor thread is not held until timeout.
+    abort_pending_steps(false);
+
     if (physics_thread_.joinable())
     {
       physics_thread_.join();
@@ -1031,13 +1034,10 @@ void MujocoSimulation::set_pause_callback(const std::shared_ptr<mujoco_ros2_cont
     // immediately rather than waiting for the physics loop to detect the transition.
     // This ensures step_simulation_callback unblocks and frees its executor thread
     // without any additional latency.
-    const uint32_t pending = pending_steps_.load();
+    const uint32_t pending = abort_pending_steps(false);
     if (pending > 0)
     {
       RCLCPP_WARN(get_logger(), "Resuming simulation while %u step(s) were pending; aborting.", pending);
-      pending_steps_.store(0);
-      steps_interrupted_.store(true);
-      steps_cv_.notify_all();
     }
   }
 
@@ -1293,6 +1293,23 @@ void MujocoSimulation::apply_joint_state_overrides(const sensor_msgs::msg::Joint
   }
 }
 
+uint32_t MujocoSimulation::abort_pending_steps(bool diverged)
+{
+  uint32_t pending;
+  {
+    // It is possible that the notify can land between the check and block, so we hold onto
+    // the lock to make sure that doesn't happen.
+    const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+    pending = pending_steps_.exchange(0);
+    if (pending > 0)
+    {
+      (diverged ? step_diverged_ : steps_interrupted_).store(true);
+    }
+  }
+  steps_cv_.notify_all();
+  return pending;
+}
+
 bool MujocoSimulation::set_free_joint_states(
     const std::vector<mujoco_ros2_control_msgs::msg::FreeJointState>& free_joints, std::string& error_message)
 {
@@ -1500,13 +1517,10 @@ void MujocoSimulation::physics_loop()
         {
           // If the sim was unpaused while a StepSimulation call was in progress,
           // abort the remaining pending steps so the service call unblocks cleanly.
-          if (pending_steps_.load() > 0)
+          const uint32_t pending = abort_pending_steps(false);
+          if (pending > 0)
           {
-            RCLCPP_WARN(get_logger(), "Simulation resumed while %u step(s) were still pending; aborting.",
-                        pending_steps_.load());
-            pending_steps_.store(0);
-            steps_interrupted_.store(true);
-            steps_cv_.notify_all();
+            RCLCPP_WARN(get_logger(), "Simulation resumed while %u step(s) were still pending; aborting.", pending);
           }
 
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
@@ -1661,10 +1675,8 @@ void MujocoSimulation::physics_loop()
             const char* message = Diverged(mj_model_->opt.disableflags, mj_data_);
             if (message)
             {
-              pending_steps_.store(0);
-              step_diverged_.store(true);
+              abort_pending_steps(true);
               mju::strcpy_arr(sim_->load_error, message);
-              steps_cv_.notify_all();
             }
             else
             {
