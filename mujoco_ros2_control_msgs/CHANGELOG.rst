@@ -2,6 +2,9 @@
 Changelog for package mujoco_ros2_control_msgs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
 0.1.4 (2026-10-29)
 ------------------
 
