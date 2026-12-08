@@ -2,6 +2,11 @@
 Changelog for package mujoco_ros2_control_tests
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.1.5 (2026-12-08)
+------------------
+* Fix flaky site_velocity_launch_test (`#333 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/333>`_)
+* Contributors: Sai Kishor Kothakota
+
 0.1.4 (2026-10-29)
 ------------------
 * Add update_read/update_write plugin hooks and fix FTS gravity compensation (`#328 <https://github.com/ros-controls/mujoco_ros2_control/issues/328>`_)
