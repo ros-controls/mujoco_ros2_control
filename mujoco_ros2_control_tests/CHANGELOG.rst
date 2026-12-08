@@ -2,8 +2,8 @@
 Changelog for package mujoco_ros2_control_tests
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.5 (2026-12-08)
+------------------
 * Fix flaky site_velocity_launch_test (`#333 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/333>`_)
 * Contributors: Sai Kishor Kothakota
 

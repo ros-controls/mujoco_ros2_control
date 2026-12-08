@@ -2,8 +2,8 @@
 Changelog for package mujoco_ros2_control_plugins
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.5 (2026-12-08)
+------------------
 * Return inf for 2D lidar no-return values and set scan timing (`#342 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/342>`_)
 * [FtsGravCompPlugin] Add zero ft sensor service in plugin (`#349 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/349>`_)
 * Contributors: Nathan Dunkelberger, Prajwal Dutta

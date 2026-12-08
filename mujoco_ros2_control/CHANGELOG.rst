@@ -2,8 +2,8 @@
 Changelog for package mujoco_ros2_control
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.5 (2026-12-08)
+------------------
 * Allow overriding simulator hardware parameters with ROS parameters (`#334 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/334>`_)
 * Add per-sensor update_rate parameter (`#330 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/330>`_)
 * Fix race condition between MultiThreadedExecutor and test service clients (`#336 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/336>`_)
