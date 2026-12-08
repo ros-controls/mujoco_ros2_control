@@ -95,13 +95,15 @@ jobs:
           cache-write: ${{ github.event_name == 'push' && github.ref_name == 'main' }}
       - name: Install software GL libs
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgbm1 libgl1-mesa-dri
+      # Running everything frozen until the fix is released for
+      # https://github.com/prefix-dev/pixi/issues/7663
       - name: Build and test
         env:
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: 1
           MESA_LOADER_DRIVER_OVERRIDE: llvmpipe
         run: |
-          pixi run setup-colcon
-          pixi run build
-          pixi run test
-          pixi run test-result
+          pixi run --frozen setup-colcon
+          pixi run --frozen build
+          pixi run --frozen test
+          pixi run --frozen test-result
