@@ -2,6 +2,13 @@
 Changelog for package mujoco_3d_lidar
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.1.5 (2026-12-08)
+------------------
+* Fix the 3D lidar update_rate default in the docs (`#353 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/353>`_)
+* Fix 3d Lidar Self Exclusion (`#338 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/338>`_)
+* Cleanup build with new vars from mujoco_vendor (`#245 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/245>`_)
+* Contributors: HIBIKI, Nathan Dunkelberger, Erik Holum, Sai Kishor Kothakota
+
 0.1.4 (2026-10-29)
 ------------------
 
