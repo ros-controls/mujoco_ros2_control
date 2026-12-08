@@ -1054,6 +1054,14 @@ void MujocoSimulation::step_simulation_callback(
     return;
   }
 
+  if (sim_->exitrequest.load())
+  {
+    response->success = false;
+    response->message = "Cannot step simulation: simulation is shutting down.";
+    RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
+    return;
+  }
+
   if (request->steps == 0)
   {
     response->success = false;

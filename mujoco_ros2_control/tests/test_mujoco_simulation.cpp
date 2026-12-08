@@ -416,6 +416,18 @@ TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)
   EXPECT_FALSE(step_future.get()->success);
 }
 
+TEST_F(MujocoSimulationTest, StepSimulationAfterShutdownReturnsImmediately)
+{
+  ASSERT_TRUE(initialize_sim());
+  ASSERT_TRUE(start_paused());
+  sim_->shutdown();
+
+  auto step_future = request_steps(5);
+  ASSERT_EQ(step_future.wait_for(std::chrono::seconds(3)), std::future_status::ready)
+      << "step_simulation blocked after shutdown()";
+  EXPECT_FALSE(step_future.get()->success);
+}
+
 TEST_F(MujocoSimulationTest, ResumeAbortDuringStepDoesNotUnderflowPendingSteps)
 {
   // There is a potential failure between setting and decremending pending steps. We can force
