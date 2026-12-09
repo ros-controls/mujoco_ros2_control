@@ -466,7 +466,10 @@ private:
   void apply_joint_state_overrides(const sensor_msgs::msg::JointState& joint_state);
 
   /**
-   * Helper function to handle existing simulation stepping, if required during an interrupt.
+   * Zero pending_steps_, mark any in-flight step as aborted, and wake a blocked step_simulation_callback.
+   * Safe to call when nothing is pending. Takes steps_cv_mutex_, so it must not be called while holding it.
+   * @param diverged true to report the abort as a divergence (step_diverged_), false as an interruption
+   *                 (steps_interrupted_).
    */
   void abort_pending_steps(bool diverged);
 

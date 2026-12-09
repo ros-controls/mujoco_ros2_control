@@ -1046,7 +1046,7 @@ void MujocoSimulation::step_simulation_callback(
     const std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Request> request,
     std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Response> response)
 {
-  // We don't want abort_pending_step to interrupt this
+  // Hold the lock across the run/exitrequest checks and the fetch_add so an abort cannot land between them.
   std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   if (sim_->run)
   {
