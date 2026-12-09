@@ -1528,7 +1528,11 @@ void MujocoSimulation::physics_loop()
         {
           // If the sim was unpaused while a StepSimulation call was in progress,
           // abort the remaining pending steps so the service call unblocks cleanly.
-          abort_pending_steps(false);
+          // Lock-free check first: this runs every tick and pending_steps_ is almost always 0 here.
+          if (pending_steps_.load(std::memory_order_relaxed) > 0)
+          {
+            abort_pending_steps(false);
+          }
 
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
           {
