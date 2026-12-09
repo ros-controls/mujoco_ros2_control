@@ -238,8 +238,6 @@ Grippers and Mimic Joints
 --------------------------
 
 Many robot grippers include mimic joints, where a single actuator drives the state of multiple joints.
-In the current implementation, drivers require a motor-type actuator for joint control and state information.
-Tendons and other non-standard joint types in an MJCF are not directly controllable through the drivers.
 
 For parallel jaw mechanisms and similar mimic joints, we recommend combining tendon actuators with an equality constraint.
 For example, from the test robot:
@@ -259,7 +257,7 @@ For example, from the test robot:
      <joint joint1="gripper_left_finger_joint" joint2="gripper_right_finger_joint" polycoef="0 -1 0 0 0" solimp="0.95 0.99 0.001" solref="0.005 1"/>
    </equality>
 
-The tendon name matches the controllable joint in the ``ros2_control`` configuration.
+The actuator is named after the controllable joint in the ``ros2_control`` configuration.
 The drivers expose control and state for that single joint, while the simulation enforces the mimic constraint internally.
 
 An actuator on a fixed tendon whose name matches no joint goes by the tendon's name instead.
