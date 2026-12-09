@@ -68,6 +68,13 @@ using namespace std::chrono_literals;
 const double kSyncMisalign = 0.1;        // maximum misalignment before re-sync (simulation seconds)
 const double kSimRefreshFraction = 0.7;  // fraction of refresh available for simulation
 const int kErrorLength = 1024;           // load error string length
+// Maximum number of mj_step() calls the physics loop will perform within a single iteration while
+// catching up to the wall-clock/speed-factor target. Capping this bounds how large a jump in
+// control_state_ the control loop can observe between consecutive read()s, at the cost of letting
+// the simulation's realtime factor drop further behind (instead of bursting to catch up) under
+// sustained compute pressure. Set to a large value (e.g. 1'000'000) to restore the original
+// uncapped catch-up behavior.
+const int kMaxCatchupStepsPerIteration = 999;
 
 using Seconds = std::chrono::duration<double>;
 
@@ -1570,14 +1577,21 @@ void MujocoSimulation::physics_loop()
           {
             bool measured = false;
             mjtNum prevSim = mj_data_->time;
+            // DIAGNOSTIC: counts how many mj_step() calls this single physics_loop() iteration
+            // performs while catching up to wall-clock/speed-factor time. More than one means the
+            // control loop will observe a multi-step jump in control_state_ between consecutive
+            // read()s instead of a smooth single-step update.
+            int catchup_step_count = 0;
 
             double refreshTime = kSimRefreshFraction / sim_->refresh_rate;
 
-            // step while sim lags behind cpu and within refreshTime.
+            // step while sim lags behind cpu and within refreshTime, up to kMaxCatchupStepsPerIteration.
             auto currentCPU = mj::Simulate::Clock::now();
-            while (Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
+            while (catchup_step_count < kMaxCatchupStepsPerIteration &&
+                   Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
                    currentCPU - startCPU < Seconds(refreshTime))
             {
+              ++catchup_step_count;
               // measure slowdown before first step
               if (!measured && elapsedSim)
               {
@@ -1623,6 +1637,16 @@ void MujocoSimulation::physics_loop()
 
               // Update current CPU time for next iteration
               currentCPU = mj::Simulate::Clock::now();
+            }
+
+            // DIAGNOSTIC: more than one step here means the control loop's next read() will see a
+            // multi-step jump in control_state_ instead of the usual single-step update.
+            if (catchup_step_count > 1)
+            {
+              RCLCPP_WARN(get_logger(),
+                          "Physics loop caught up with %d mj_step() calls in a single iteration (wall-clock "
+                          "%.3f ms) - control loop will observe a multi-step jump in state this tick.",
+                          catchup_step_count, Seconds(currentCPU - startCPU).count() * 1000.0);
             }
           }
 
