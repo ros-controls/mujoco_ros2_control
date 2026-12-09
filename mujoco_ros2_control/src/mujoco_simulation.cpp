@@ -1046,6 +1046,8 @@ void MujocoSimulation::step_simulation_callback(
     const std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Request> request,
     std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Response> response)
 {
+  // We don't want abort_pending_step to interrupt this
+  std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   if (sim_->run)
   {
     response->success = false;
@@ -1080,11 +1082,12 @@ void MujocoSimulation::step_simulation_callback(
   const auto timeout =
       std::chrono::milliseconds(std::max(static_cast<uint64_t>(30000), static_cast<uint64_t>(request->steps) * 10));
 
-  std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   const bool completed = steps_cv_.wait_for(lock, timeout, [this] { return pending_steps_.load() == 0; });
 
   if (!completed)
   {
+    // Drop the unfinished steps because we don't care anymore
+    pending_steps_.store(0);
     response->success = false;
     response->message = "Timeout waiting for " + std::to_string(request->steps) + " simulation step(s).";
     RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
@@ -1305,6 +1308,7 @@ void MujocoSimulation::abort_pending_steps(bool diverged)
     // the lock to make sure that doesn't happen.
     const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
     pending = pending_steps_.exchange(0);
+    step_aborted_.store(true);
     if (pending > 0)
     {
       (diverged ? step_diverged_ : steps_interrupted_).store(true);
@@ -1669,6 +1673,7 @@ void MujocoSimulation::physics_loop()
           // (try_publish) has time to flush between steps, matching play mode behavior.
           if (pending_steps_.load() > 0)
           {
+            step_aborted_.store(false);
             pre_step_callback_(mj_data_);
             mj_step(mj_model_, mj_data_);
             publish_control_state();
@@ -1687,7 +1692,8 @@ void MujocoSimulation::physics_loop()
               {
                 // Ensure we can never decrement past 0, which can happen if an abort zeros out the count
                 const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
-                if (pending_steps_.load() > 0 && pending_steps_.fetch_sub(1) == 1)
+                // A step aborted mid-flight must not decrement a newer request's count
+                if (!step_aborted_.load() && pending_steps_.load() > 0 && pending_steps_.fetch_sub(1) == 1)
                 {
                   steps_cv_.notify_all();
                 }

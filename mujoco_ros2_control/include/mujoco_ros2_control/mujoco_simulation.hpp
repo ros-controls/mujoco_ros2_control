@@ -594,6 +594,8 @@ private:
 
   // Pending steps to execute while paused, and synchronization for blocking callers
   std::atomic<uint32_t> pending_steps_{ 0 };
+  // This will be set on an abort and cleared before each paused step
+  std::atomic<bool> step_aborted_{ false };
   std::atomic<bool> step_diverged_{ false };
   std::atomic<bool> steps_interrupted_{ false };
   std::atomic<bool> keyboard_step_requested_{ false };
