@@ -1086,8 +1086,9 @@ void MujocoSimulation::step_simulation_callback(
 
   if (!completed)
   {
-    // Drop the unfinished steps because we don't care anymore
+    // Drop the unfinished steps; mark any in-flight step aborted so it cannot decrement a newer request.
     pending_steps_.store(0);
+    step_aborted_.store(true);
     response->success = false;
     response->message = "Timeout waiting for " + std::to_string(request->steps) + " simulation step(s).";
     RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
