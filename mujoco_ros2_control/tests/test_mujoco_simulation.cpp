@@ -435,7 +435,7 @@ TEST_F(MujocoSimulationTest, ResumeAbortDuringStepDoesNotUnderflowPendingSteps)
   // simulation.
   ASSERT_TRUE(initialize_sim());
 
-  std::atomic<bool> fired{ false };
+  std::atomic<bool> fired{ true };  // disarmed until the sim is paused
   std::atomic<bool> callback_ok{ true };
   sim_->set_pre_step_callback([&](mjData*) {
     if (!fired.exchange(true))
@@ -445,7 +445,7 @@ TEST_F(MujocoSimulationTest, ResumeAbortDuringStepDoesNotUnderflowPendingSteps)
   });
 
   ASSERT_TRUE(start_paused());
-  fired = false;  // ignore any steps taken before the pause
+  fired = false;  // arm now that the test thread owns pause_client_
 
   auto step_future = request_steps(100);
   ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
