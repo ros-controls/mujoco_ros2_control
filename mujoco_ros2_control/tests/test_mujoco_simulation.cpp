@@ -160,6 +160,10 @@ protected:
     spin_thread_ = std::thread([this]() { executor_->spin(); });
 
     sim_ = std::make_unique<mujoco_ros2_control::MujocoSimulation>();
+
+    pause_client_ = create_client<mujoco_ros2_control_msgs::srv::SetPause>(service_namespace() + "/set_pause");
+    step_client_ =
+        create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() + "/step_simulation");
   }
 
   void TearDown() override
@@ -243,13 +247,12 @@ protected:
     });
   };
 
-  // Pause or resume through the set_pause service. The first call must come from the test thread.
+  // Pause or resume through the set_pause service.
   bool set_paused(bool paused)
   {
-    if (!pause_client_)
+    if (!pause_client_->wait_for_service(std::chrono::seconds(5)))
     {
-      pause_client_ = create_client<mujoco_ros2_control_msgs::srv::SetPause>(service_namespace() + "/set_pause");
-      pause_client_->wait_for_service(std::chrono::seconds(5));
+      return false;
     }
     auto req = std::make_shared<mujoco_ros2_control_msgs::srv::SetPause::Request>();
     req->paused = paused;
@@ -260,12 +263,7 @@ protected:
   // Request steps through the step_simulation service without waiting for the result.
   auto request_steps(uint32_t steps)
   {
-    if (!step_client_)
-    {
-      step_client_ =
-          create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() + "/step_simulation");
-      step_client_->wait_for_service(std::chrono::seconds(5));
-    }
+    EXPECT_TRUE(step_client_->wait_for_service(std::chrono::seconds(5))) << "step_simulation service not found";
     auto req = std::make_shared<mujoco_ros2_control_msgs::srv::StepSimulation::Request>();
     req->steps = steps;
     return step_client_->async_send_request(req);
@@ -445,7 +443,7 @@ TEST_F(MujocoSimulationTest, ResumeAbortDuringStepDoesNotUnderflowPendingSteps)
   });
 
   ASSERT_TRUE(start_paused());
-  fired = false;  // arm now that the test thread owns pause_client_
+  fired = false;  // arm now: the callback also runs while unpaused, which must not trigger it
 
   auto step_future = request_steps(100);
   ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
@@ -472,8 +470,7 @@ TEST_F(MujocoSimulationTest, ResetWorldTest)
   ASSERT_TRUE(wait_until([this]() { return sim_->data()->time > 0.0; })) << "Simulation did not start stepping";
 
   // Setup service clients
-  const std::string ns = std::string(node_->get_fully_qualified_name());
-  auto reset_client = create_client<mujoco_ros2_control_msgs::srv::ResetWorld>(ns + "/reset_world");
+  auto reset_client = create_client<mujoco_ros2_control_msgs::srv::ResetWorld>(service_namespace() + "/reset_world");
   ASSERT_TRUE(reset_client->wait_for_service(std::chrono::seconds(5))) << "reset_world service not found";
 
   // Let the simulation run so state drifts from initial
