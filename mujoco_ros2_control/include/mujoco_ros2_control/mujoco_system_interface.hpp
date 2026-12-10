@@ -220,6 +220,14 @@ private:
   bool register_mujoco_actuators();
 
   /**
+   * @brief Reads the `velocity_noise_stddev` and `noise_distribution` ros2_control parameters for the joint
+   * matching `actuator_data.joint_name`, if one exists, and stores them on `actuator_data` so read() can
+   * perturb the actuator's exported HW_IF_VELOCITY state. Invalid or absent configuration leaves noise
+   * disabled (stddev 0). Never touches MuJoCo's `qvel` itself.
+   */
+  void configure_actuator_velocity_noise(MuJoCoActuatorData& actuator_data) const;
+
+  /**
    * @brief Loads actuator information into the HW interface.
    *
    * Will pull joint/actuator information from the provided HardwareInfo, and map it to the appropriate
@@ -434,6 +442,8 @@ private:
   bool override_urdf_joint_positions_{ false };
 
   std::string initial_keyframe_ = "";
+
+  PidType position_pid_type_{ PidType::kDerivativeOnError };
 };
 
 }  // namespace mujoco_ros2_control
