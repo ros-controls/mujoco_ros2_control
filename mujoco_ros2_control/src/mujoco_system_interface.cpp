@@ -954,6 +954,11 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
     joint_it->is_effort_control_enabled = false;
     for (auto* actuator_it : actuators)
     {
+      // Releasing a velocity or effort command stops the actuator. Position commands are kept, such that
+      // released position actuators hold their last position.
+      actuator_it->is_stopped =
+          !enabled && (actuator_it->is_velocity_control_enabled || actuator_it->is_velocity_pid_control_enabled ||
+                       actuator_it->is_effort_control_enabled);
       actuator_it->is_position_control_enabled = false;
       actuator_it->is_velocity_control_enabled = false;
       actuator_it->is_effort_control_enabled = false;
@@ -1260,6 +1265,10 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     else if (actuator.is_effort_control_enabled)
     {
       control_data->ctrl[actuator.mj_actuator_id] = actuator.effort_interface.command_;
+    }
+    else if (actuator.is_stopped)
+    {
+      control_data->ctrl[actuator.mj_actuator_id] = 0;
     }
   }
 
