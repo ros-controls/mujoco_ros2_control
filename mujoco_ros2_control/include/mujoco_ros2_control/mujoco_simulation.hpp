@@ -465,6 +465,14 @@ private:
    */
   void apply_joint_state_overrides(const sensor_msgs::msg::JointState& joint_state);
 
+  /**
+   * Zero pending_steps_, mark any in-flight step as aborted, and wake a blocked step_simulation_callback.
+   * Safe to call when nothing is pending. Takes steps_cv_mutex_, so it must not be called while holding it.
+   * @param diverged true to report the abort as a divergence (step_diverged_), false as an interruption
+   *                 (steps_interrupted_).
+   */
+  void abort_pending_steps(bool diverged);
+
   // Service callbacks
   void reset_world_callback(const std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Request> request,
                             std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Response> response);
@@ -589,6 +597,8 @@ private:
 
   // Pending steps to execute while paused, and synchronization for blocking callers
   std::atomic<uint32_t> pending_steps_{ 0 };
+  // This will be set on an abort and cleared before each paused step
+  std::atomic<bool> step_aborted_{ false };
   std::atomic<bool> step_diverged_{ false };
   std::atomic<bool> steps_interrupted_{ false };
   std::atomic<bool> keyboard_step_requested_{ false };

@@ -868,6 +868,9 @@ void MujocoSimulation::shutdown()
     sim_->exitrequest.store(true);
     sim_->run = false;
 
+    // Unblock any pending step_simulation call so its executor thread is not held until timeout.
+    abort_pending_steps(false);
+
     if (physics_thread_.joinable())
     {
       physics_thread_.join();
@@ -1031,14 +1034,7 @@ void MujocoSimulation::set_pause_callback(const std::shared_ptr<mujoco_ros2_cont
     // immediately rather than waiting for the physics loop to detect the transition.
     // This ensures step_simulation_callback unblocks and frees its executor thread
     // without any additional latency.
-    const uint32_t pending = pending_steps_.load();
-    if (pending > 0)
-    {
-      RCLCPP_WARN(get_logger(), "Resuming simulation while %u step(s) were pending; aborting.", pending);
-      pending_steps_.store(0);
-      steps_interrupted_.store(true);
-      steps_cv_.notify_all();
-    }
+    abort_pending_steps(false);
   }
 
   response->success = true;
@@ -1050,10 +1046,20 @@ void MujocoSimulation::step_simulation_callback(
     const std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Request> request,
     std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Response> response)
 {
+  // Hold the lock across the run/exitrequest checks and the fetch_add so an abort cannot land between them.
+  std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   if (sim_->run)
   {
     response->success = false;
     response->message = "Cannot step simulation: simulation is not paused.";
+    RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
+    return;
+  }
+
+  if (sim_->exitrequest.load())
+  {
+    response->success = false;
+    response->message = "Cannot step simulation: simulation is shutting down.";
     RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
     return;
   }
@@ -1076,11 +1082,13 @@ void MujocoSimulation::step_simulation_callback(
   const auto timeout =
       std::chrono::milliseconds(std::max(static_cast<uint64_t>(30000), static_cast<uint64_t>(request->steps) * 10));
 
-  std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   const bool completed = steps_cv_.wait_for(lock, timeout, [this] { return pending_steps_.load() == 0; });
 
   if (!completed)
   {
+    // Drop the unfinished steps; mark any in-flight step aborted so it cannot decrement a newer request.
+    pending_steps_.store(0);
+    step_aborted_.store(true);
     response->success = false;
     response->message = "Timeout waiting for " + std::to_string(request->steps) + " simulation step(s).";
     RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
@@ -1293,6 +1301,27 @@ void MujocoSimulation::apply_joint_state_overrides(const sensor_msgs::msg::Joint
   }
 }
 
+void MujocoSimulation::abort_pending_steps(bool diverged)
+{
+  uint32_t pending;
+  {
+    // It is possible that the notify can land between the check and block, so we hold onto
+    // the lock to make sure that doesn't happen.
+    const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+    pending = pending_steps_.exchange(0);
+    step_aborted_.store(true);
+    if (pending > 0)
+    {
+      (diverged ? step_diverged_ : steps_interrupted_).store(true);
+    }
+  }
+  if (pending > 0)
+  {
+    RCLCPP_WARN(get_logger(), "Aborting %u pending simulation step(s).", pending);
+    steps_cv_.notify_all();
+  }
+}
+
 bool MujocoSimulation::set_free_joint_states(
     const std::vector<mujoco_ros2_control_msgs::msg::FreeJointState>& free_joints, std::string& error_message)
 {
@@ -1500,13 +1529,10 @@ void MujocoSimulation::physics_loop()
         {
           // If the sim was unpaused while a StepSimulation call was in progress,
           // abort the remaining pending steps so the service call unblocks cleanly.
-          if (pending_steps_.load() > 0)
+          // Lock-free check first: this runs every tick and pending_steps_ is almost always 0 here.
+          if (pending_steps_.load(std::memory_order_relaxed) > 0)
           {
-            RCLCPP_WARN(get_logger(), "Simulation resumed while %u step(s) were still pending; aborting.",
-                        pending_steps_.load());
-            pending_steps_.store(0);
-            steps_interrupted_.store(true);
-            steps_cv_.notify_all();
+            abort_pending_steps(false);
           }
 
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
@@ -1641,7 +1667,6 @@ void MujocoSimulation::physics_loop()
           // Translate keyboard 'S' presses into single pending steps.
           if (keyboard_step_requested_.exchange(false))
           {
-            step_diverged_.store(false);
             pending_steps_.fetch_add(1);
           }
 
@@ -1653,6 +1678,7 @@ void MujocoSimulation::physics_loop()
           // (try_publish) has time to flush between steps, matching play mode behavior.
           if (pending_steps_.load() > 0)
           {
+            step_aborted_.store(false);
             pre_step_callback_(mj_data_);
             mj_step(mj_model_, mj_data_);
             publish_control_state();
@@ -1661,23 +1687,23 @@ void MujocoSimulation::physics_loop()
             const char* message = Diverged(mj_model_->opt.disableflags, mj_data_);
             if (message)
             {
-              pending_steps_.store(0);
-              step_diverged_.store(true);
+              abort_pending_steps(true);
               mju::strcpy_arr(sim_->load_error, message);
-              steps_cv_.notify_all();
             }
             else
             {
               sim_->AddToHistory();
-              pending_steps_.fetch_sub(1);
               step_count_.fetch_add(1);
-              steps_cv_.notify_all();
+              {
+                // Ensure we can never decrement past 0, which can happen if an abort zeros out the count
+                const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+                // A step aborted mid-flight must not decrement a newer request's count
+                if (!step_aborted_.load() && pending_steps_.load() > 0 && pending_steps_.fetch_sub(1) == 1)
+                {
+                  steps_cv_.notify_all();
+                }
+              }
               update_sim_display();
-            }
-
-            if (pending_steps_.load() == 0)
-            {
-              sim_->speed_changed = true;
             }
           }
           else

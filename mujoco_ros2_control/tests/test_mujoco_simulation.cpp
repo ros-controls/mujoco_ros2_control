@@ -243,6 +243,54 @@ protected:
     });
   };
 
+  // Pause or resume through the set_pause service. The first call must come from the test thread.
+  // Clients are created lazily, after the sim has created its services: on Humble a client created
+  // before its server can pass wait_for_service yet never receive the response.
+  bool set_paused(bool paused)
+  {
+    if (!pause_client_)
+    {
+      pause_client_ = create_client<mujoco_ros2_control_msgs::srv::SetPause>(service_namespace() + "/set_pause");
+      if (!pause_client_->wait_for_service(std::chrono::seconds(5)))
+      {
+        return false;
+      }
+    }
+    auto req = std::make_shared<mujoco_ros2_control_msgs::srv::SetPause::Request>();
+    req->paused = paused;
+    auto future = pause_client_->async_send_request(req);
+    return future.wait_for(std::chrono::seconds(5)) == std::future_status::ready && future.get()->success;
+  }
+
+  // Request steps through the step_simulation service without waiting for the result.
+  auto request_steps(uint32_t steps)
+  {
+    if (!step_client_)
+    {
+      step_client_ =
+          create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() + "/step_simulation");
+      EXPECT_TRUE(step_client_->wait_for_service(std::chrono::seconds(5))) << "step_simulation service not found";
+    }
+    auto req = std::make_shared<mujoco_ros2_control_msgs::srv::StepSimulation::Request>();
+    req->steps = steps;
+    return step_client_->async_send_request(req);
+  }
+
+  // Start the physics thread and leave the simulation paused once it is stepping.
+  bool start_paused()
+  {
+    sim_->start_physics_thread();
+    return wait_until([this]() { return sim_->data()->time > 0.0; }) && set_paused(true) && wait_for_pause();
+  }
+
+  std::string service_namespace() const
+  {
+    return std::string(node_->get_fully_qualified_name());
+  }
+
+  rclcpp::Client<mujoco_ros2_control_msgs::srv::SetPause>::SharedPtr pause_client_;
+  rclcpp::Client<mujoco_ros2_control_msgs::srv::StepSimulation>::SharedPtr step_client_;
+
   rclcpp::Node::SharedPtr node_;
   std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread spin_thread_;
@@ -318,27 +366,11 @@ TEST_F(MujocoSimulationTest, PreStepCallbackAppliesXfrcApplied)
 TEST_F(MujocoSimulationTest, PauseStepUnpause)
 {
   ASSERT_TRUE(initialize_sim());
-  sim_->start_physics_thread();
 
-  // Confirm the sim has started
-  ASSERT_TRUE(wait_until([this]() { return sim_->data()->time > 0.0; })) << "Simulation did not start stepping";
-
-  // Setup service clients
-  const std::string ns = std::string(node_->get_fully_qualified_name());
-  auto pause_client = create_client<mujoco_ros2_control_msgs::srv::SetPause>(ns + "/set_pause");
-  auto step_client = create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(ns + "/step_simulation");
-  ASSERT_TRUE(pause_client->wait_for_service(std::chrono::seconds(5))) << "set_pause service not found";
-  ASSERT_TRUE(step_client->wait_for_service(std::chrono::seconds(5))) << "step_simulation service not found";
-
-  // Pause the simulation and wait for the service to return
-  auto pause_req = std::make_shared<mujoco_ros2_control_msgs::srv::SetPause::Request>();
-  pause_req->paused = true;
-  auto pause_future = pause_client->async_send_request(pause_req);
-  ASSERT_EQ(pause_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
-  ASSERT_TRUE(pause_future.get()->success);
+  // Start the sim, confirm it is stepping, then pause it and wait for the time to settle
+  ASSERT_TRUE(start_paused()) << "Simulation did not start stepping and pause";
 
   // Once paused, time should not advance
-  ASSERT_TRUE(wait_for_pause()) << "Simulation did not pause";
   const double time_after_pause = sim_->data()->time;
   ASSERT_TRUE(wait_until([&]() { return sim_->data()->time != time_after_pause; }, std::chrono::milliseconds(200)) ==
               false)
@@ -346,9 +378,7 @@ TEST_F(MujocoSimulationTest, PauseStepUnpause)
 
   // Next step the simulation by 10 steps
   const uint32_t num_steps = 10;
-  auto step_req = std::make_shared<mujoco_ros2_control_msgs::srv::StepSimulation::Request>();
-  step_req->steps = num_steps;
-  auto step_future = step_client->async_send_request(step_req);
+  auto step_future = request_steps(num_steps);
   ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
   ASSERT_TRUE(step_future.get()->success);
 
@@ -363,12 +393,73 @@ TEST_F(MujocoSimulationTest, PauseStepUnpause)
       << "Time should not advance after steps complete";
 
   // The simulation, confirm the sim restarts
-  pause_req->paused = false;
-  pause_future = pause_client->async_send_request(pause_req);
-  ASSERT_EQ(pause_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
-  ASSERT_TRUE(pause_future.get()->success);
+  ASSERT_TRUE(set_paused(false));
   ASSERT_TRUE(wait_until([&]() { return sim_->data()->time > time_after_step; }))
       << "Time should advance after unpausing";
+}
+
+TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)
+{
+  // Ensures that shutdowns are clean even if there are pending steps in the physics simulation loop.
+  ASSERT_TRUE(initialize_sim());
+  ASSERT_TRUE(start_paused());
+
+  // Definitely more steps than are possible to run during the tests... so this should leave things running
+  auto step_future = request_steps(100000);
+  const uint64_t before = sim_->step_count();
+  ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > before + 10; })) << "Steps were not executed";
+
+  sim_->shutdown();
+
+  const bool returned = step_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  if (!returned)
+  {
+    // Release the stuck callback so TearDown does not wait out the step timeout.
+    set_paused(false);
+  }
+  ASSERT_TRUE(returned) << "step_simulation still blocked after shutdown()";
+  EXPECT_FALSE(step_future.get()->success);
+}
+
+TEST_F(MujocoSimulationTest, StepSimulationAfterShutdownReturnsImmediately)
+{
+  ASSERT_TRUE(initialize_sim());
+  ASSERT_TRUE(start_paused());
+  sim_->shutdown();
+
+  auto step_future = request_steps(5);
+  ASSERT_EQ(step_future.wait_for(std::chrono::seconds(3)), std::future_status::ready)
+      << "step_simulation blocked after shutdown()";
+  EXPECT_FALSE(step_future.get()->success);
+}
+
+TEST_F(MujocoSimulationTest, ResumeAbortDuringStepDoesNotUnderflowPendingSteps)
+{
+  // There is a potential failure between setting and decremending pending steps. We can force
+  // that setup by resuming it from inside the callback, then check that it doesn't crash the
+  // simulation.
+  ASSERT_TRUE(initialize_sim());
+
+  std::atomic<bool> fired{ true };  // disarmed until the sim is paused
+  std::atomic<bool> callback_ok{ true };
+  sim_->set_pre_step_callback([&](mjData*) {
+    if (!fired.exchange(true))
+    {
+      callback_ok = set_paused(false) && set_paused(true);
+    }
+  });
+
+  ASSERT_TRUE(start_paused());
+  fired = false;  // arm now that the test thread owns pause_client_
+
+  auto step_future = request_steps(100);
+  ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_FALSE(step_future.get()->success) << "steps should have been aborted by the resume";
+  ASSERT_TRUE(fired.load());
+  ASSERT_TRUE(callback_ok.load());
+
+  // With no step request outstanding the step counter must settle.
+  EXPECT_TRUE(wait_for_pause()) << "physics keeps stepping while paused, pending_steps_ underflowed";
 }
 
 TEST_F(MujocoSimulationTest, ResetWorldTest)
@@ -386,10 +477,7 @@ TEST_F(MujocoSimulationTest, ResetWorldTest)
   ASSERT_TRUE(wait_until([this]() { return sim_->data()->time > 0.0; })) << "Simulation did not start stepping";
 
   // Setup service clients
-  const std::string ns = std::string(node_->get_fully_qualified_name());
-  auto pause_client = create_client<mujoco_ros2_control_msgs::srv::SetPause>(ns + "/set_pause");
-  auto reset_client = create_client<mujoco_ros2_control_msgs::srv::ResetWorld>(ns + "/reset_world");
-  ASSERT_TRUE(pause_client->wait_for_service(std::chrono::seconds(5))) << "set_pause service not found";
+  auto reset_client = create_client<mujoco_ros2_control_msgs::srv::ResetWorld>(service_namespace() + "/reset_world");
   ASSERT_TRUE(reset_client->wait_for_service(std::chrono::seconds(5))) << "reset_world service not found";
 
   // Let the simulation run so state drifts from initial
@@ -401,11 +489,7 @@ TEST_F(MujocoSimulationTest, ResetWorldTest)
   EXPECT_GT(time_before_reset, 0.0);
 
   // Pause before resetting so we can inspect state without it changing
-  auto pause_req = std::make_shared<mujoco_ros2_control_msgs::srv::SetPause::Request>();
-  pause_req->paused = true;
-  auto pause_future = pause_client->async_send_request(pause_req);
-  ASSERT_EQ(pause_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
-  ASSERT_TRUE(pause_future.get()->success);
+  ASSERT_TRUE(set_paused(true));
 
   // Wait for pause to take effect
   ASSERT_TRUE(wait_for_pause()) << "Simulation did not pause";
@@ -433,10 +517,7 @@ TEST_F(MujocoSimulationTest, ResetWorldTest)
   EXPECT_GE(sim_->data()->time, time_before_reset) << "Clock should not go backwards after reset";
 
   // Unpause and verify simulation continues from the reset state
-  pause_req->paused = false;
-  pause_future = pause_client->async_send_request(pause_req);
-  ASSERT_EQ(pause_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
-  ASSERT_TRUE(pause_future.get()->success);
+  ASSERT_TRUE(set_paused(false));
 
   const double time_after_reset = sim_->data()->time;
   ASSERT_TRUE(wait_until([&]() { return sim_->data()->time > time_after_reset; }))
