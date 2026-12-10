@@ -36,6 +36,7 @@
 #include <mujoco_ros2_control_msgs/srv/reset_world.hpp>
 #include <mujoco_ros2_control_msgs/srv/set_free_joint_state.hpp>
 
+#include "camera_tracking.hpp"
 #include "render_loop_exit.hpp"
 
 namespace
@@ -128,6 +129,40 @@ TEST(RenderLoopExitHandler, PreservesContextAfterExplicitShutdown)
   EXPECT_EQ(exit_request.load(), 1);
   EXPECT_TRUE(rclcpp::ok(context));
   context->shutdown("test cleanup");
+}
+
+TEST(CameraTracking, TracksNamedBody)
+{
+  write_test_model();
+  char error[1000] = "";
+  mjModel* model = mj_loadXML(kTestModelPath.c_str(), nullptr, error, sizeof(error));
+  ASSERT_NE(model, nullptr) << error;
+  mjData* data = mj_makeData(model);
+  mj_forward(model, data);
+
+  mjvCamera cam;
+  mjv_defaultCamera(&cam);
+
+  // Unknown bodies and the world body are rejected and leave the camera unchanged.
+  EXPECT_FALSE(mujoco_ros2_control::detail::track_body(model, data, "no_such_body", cam));
+  EXPECT_FALSE(mujoco_ros2_control::detail::track_body(model, data, "world", cam));
+  EXPECT_EQ(cam.type, mjCAMERA_FREE);
+
+  // A valid body switches to a tracking camera centred on that body.
+  const int body_id = mj_name2id(model, mjOBJ_BODY, "free_object");
+  ASSERT_GT(body_id, 0);
+  EXPECT_TRUE(mujoco_ros2_control::detail::track_body(model, data, "free_object", cam));
+  EXPECT_EQ(cam.type, mjCAMERA_TRACKING);
+  EXPECT_EQ(cam.trackbodyid, body_id);
+  EXPECT_EQ(cam.fixedcamid, -1);
+  for (int i = 0; i < 3; ++i)
+  {
+    EXPECT_NEAR(cam.lookat[i], data->xpos[3 * body_id + i], TEST_TOLERANCE);
+  }
+
+  mj_deleteData(data);
+  mj_deleteModel(model);
+  std::filesystem::remove(kTestModelPath);
 }
 
 class MujocoSimulationTest : public ::testing::Test
