@@ -88,8 +88,9 @@ inline NoiseDistribution get_noise_distribution(const hardware_interface::Compon
  * @brief Parses the top-level `position_pid_type` hardware parameter. A value that is not "derivative_on_error"
  * or "derivative_on_measurement" logs a warning and is treated as "derivative_on_error".
  * @param value The `position_pid_type` string, resolved via get_hardware_parameter_or()
+ * @return true if the parameter is "derivative_on_measurement", false otherwise.
  */
-inline PidType parse_position_pid_type(const std::string& value)
+inline bool parse_position_pid_derivative_on_measurement(const std::string& value)
 {
   if (value != "derivative_on_error" && value != "derivative_on_measurement")
   {
@@ -99,7 +100,7 @@ inline PidType parse_position_pid_type(const std::string& value)
         "selected '%s'. Defaulting to 'derivative_on_error'.",
         value.c_str());
   }
-  return value == "derivative_on_measurement" ? PidType::kDerivativeOnMeasurement : PidType::kDerivativeOnError;
+  return value == "derivative_on_measurement";
 }
 
 /**

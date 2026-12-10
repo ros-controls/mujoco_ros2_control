@@ -56,19 +56,6 @@ enum class ActuatorType
 };
 
 /**
- * Selects how actuators with a position PID compute the derivative term. Chosen hardware-wide
- * via the top-level `position_pid_type` parameter ("derivative_on_error" (default) or "derivative_on_measurement"):
- *  - kDerivativeOnError: the PID controller differentiates the position error itself from successive samples.
- *  - kDerivativeOnMeasurement: the error's derivative is supplied directly as the negated feedback velocity.
- * Velocity PID is unaffected either way.
- */
-enum class PidType
-{
-  kDerivativeOnError,
-  kDerivativeOnMeasurement,
-};
-
-/**
  * Data structure for each command/state interface.
  */
 struct InterfaceData

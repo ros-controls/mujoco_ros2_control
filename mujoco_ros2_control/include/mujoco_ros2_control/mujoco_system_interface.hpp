@@ -435,7 +435,7 @@ private:
 
   std::string initial_keyframe_ = "";
 
-  PidType position_pid_type_{ PidType::kDerivativeOnError };
+  bool pid_derivative_on_measurement_{ false };
 };
 
 }  // namespace mujoco_ros2_control
