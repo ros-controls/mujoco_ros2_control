@@ -509,6 +509,9 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
       static_cast<unsigned long>(get_hardware_info().rw_rate));
 #endif
 
+  // Optionally let the viewer camera follow a body of the model.
+  simulation_->set_camera_track_body(get_hardware_parameter_or("camera_track_body", ""));
+
   // Start the physics thread.
   simulation_->start_physics_thread();
 

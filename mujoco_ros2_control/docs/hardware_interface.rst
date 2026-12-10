@@ -41,6 +41,10 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: name of a MuJoCo body that the viewer camera follows.
+            Ignored if empty or headless. -->
+       <param name="camera_track_body">base_link</param>
+
        <!-- Optional: name of a MuJoCo free joint whose odometry is published as a
             nav_msgs/Odometry message. -->
        <param name="odom_free_joint_name">floating_base_joint</param>
@@ -71,6 +75,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``headless``
      - bool
      - ``false``
+   * - ``camera_track_body``
+     - string
+     - empty (default camera)
    * - ``sim_speed_factor``
      - double
      - ``-1`` (use the rate requested from the App window)

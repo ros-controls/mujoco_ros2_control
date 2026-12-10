@@ -19,6 +19,7 @@
 
 #include "mujoco_ros2_control/mujoco_simulation.hpp"
 #include "array_safety.h"
+#include "camera_tracking.hpp"
 #include "mujoco_ros2_control/sim_display_text.hpp"
 #include "render_loop_exit.hpp"
 
@@ -821,6 +822,11 @@ void MujocoSimulation::set_pre_step_callback(PreStepCallback callback)
   pre_step_callback_ = std::move(next);
 }
 
+void MujocoSimulation::set_camera_track_body(const std::string& body_name)
+{
+  camera_track_body_ = body_name;
+}
+
 void MujocoSimulation::start_physics_thread()
 {
   // Disable the rangefinder flag at startup so that we don't get the yellow lines.
@@ -852,6 +858,21 @@ void MujocoSimulation::start_physics_thread()
     {
       const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
       mj_forward(mj_model_, mj_data_);
+
+      // Track the requested body. This has to happen after Load(), which resets the camera view.
+      if (!camera_track_body_.empty() && !this->headless_)
+      {
+        if (detail::track_body(mj_model_, mj_data_, camera_track_body_, sim_->cam))
+        {
+          sim_->camera = 1;  // "Tracking" entry in the Rendering UI section
+          RCLCPP_INFO(get_logger(), "Viewer camera tracks body '%s'", camera_track_body_.c_str());
+        }
+        else
+        {
+          RCLCPP_WARN(get_logger(), "Cannot track body '%s': no such (non-world) body in the MuJoCo model",
+                      camera_track_body_.c_str());
+        }
+      }
     }
     // Blocks until terminated
     physics_loop();
