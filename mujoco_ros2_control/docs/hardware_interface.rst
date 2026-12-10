@@ -44,7 +44,7 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: how position PID controllers (from pids_config_file) compute their derivative term.
             "derivative_on_error" (default) lets the PID controller differentiate the position error itself
             from successive samples; "derivative_on_measurement" instead feeds it the negated feedback velocity
-            directly (derivative-on-measurement). Velocity PID is unaffected either way. -->
+            directly. Velocity PID is unaffected either way. -->
        <param name="position_pid_type">derivative_on_error</param>
 
        <!-- Optional: name of a MuJoCo free joint whose odometry is published as a
