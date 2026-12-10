@@ -383,6 +383,86 @@ TEST_F(MujocoSystemInterfaceTest, IntVelocityActuatorSupportsVelocityCommandInte
   mj_deleteModel(model);
 }
 
+// Releasing a velocity command interface must stop the actuator instead of keeping the last command, and claiming
+// the interface again must resume writing the command.
+TEST_F(MujocoSystemInterfaceTest, ReleasedVelocityCommandInterfaceStopsActuator)
+{
+  write_intvelocity_test_model();
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["mujoco_model"] = kIntVelocityTestModelPath;
+
+  hardware_interface::ComponentInfo joint_info;
+  joint_info.name = "wheel_joint";
+
+  hardware_interface::InterfaceInfo command_interface;
+  command_interface.name = hardware_interface::HW_IF_VELOCITY;
+  joint_info.command_interfaces.push_back(command_interface);
+
+  for (const auto* interface_name :
+       { hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY, hardware_interface::HW_IF_EFFORT })
+  {
+    hardware_interface::InterfaceInfo state_interface;
+    state_interface.name = interface_name;
+    joint_info.state_interfaces.push_back(state_interface);
+  }
+  hardware_info.joints.push_back(joint_info);
+
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+  mjModel* model = nullptr;
+  interface_->get_model(model);
+  ASSERT_NE(model, nullptr);
+  const int actuator_id = mj_name2id(model, mjOBJ_ACTUATOR, "wheel_joint");
+  ASSERT_NE(actuator_id, -1);
+
+#if ROS_DISTRO_HUMBLE
+  auto command_interfaces = interface_->export_command_interfaces();
+  ASSERT_EQ(command_interfaces.size(), 1u);
+  auto& exported_command_interface = command_interfaces.front();
+  auto set_command = [&](double value) { exported_command_interface.set_value(value); };
+#else
+  auto command_interfaces = interface_->on_export_command_interfaces();
+  ASSERT_EQ(command_interfaces.size(), 1u);
+  auto& exported_command_interface = *command_interfaces.front();
+  auto set_command = [&](double value) { ASSERT_TRUE(exported_command_interface.set_value(value)); };
+#endif
+
+  // Run a read/write cycle, like the controller manager, and wait until the simulation applies the control.
+  // The read is required, since write() starts from the control values read back from the simulation.
+  auto write_and_expect_ctrl = [&](double expected_ctrl) {
+    ASSERT_EQ(interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+              hardware_interface::return_type::OK);
+    ASSERT_EQ(interface_->write(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+              hardware_interface::return_type::OK);
+    EXPECT_TRUE(wait_until([&]() {
+      mjData* data = nullptr;
+      interface_->get_data(data);
+      const bool applied = data != nullptr && std::abs(data->ctrl[actuator_id] - expected_ctrl) < 1e-9;
+      mj_deleteData(data);
+      return applied;
+    })) << "Actuator ctrl did not reach "
+        << expected_ctrl;
+  };
+
+  const std::vector<std::string> velocity_interface = { "wheel_joint/" +
+                                                        std::string(hardware_interface::HW_IF_VELOCITY) };
+
+  // The claimed velocity interface is written to the actuator.
+  set_command(2.0);
+  write_and_expect_ctrl(2.0);
+
+  // After releasing the interface, the last command is no longer applied and the actuator is stopped.
+  set_command(3.0);
+  ASSERT_EQ(interface_->perform_command_mode_switch({}, velocity_interface), hardware_interface::return_type::OK);
+  write_and_expect_ctrl(0.0);
+
+  // Claiming the interface again resumes writing the command.
+  ASSERT_EQ(interface_->perform_command_mode_switch(velocity_interface, {}), hardware_interface::return_type::OK);
+  write_and_expect_ctrl(3.0);
+
+  mj_deleteModel(model);
+}
+
 // Plugin actuators own their control loop, so the declared ros2_control command interface is written straight to ctrl,
 // whatever interface is declared. Check all three, and that the actuator is accepted with each.
 class PluginActuatorCommandInterfaceTest : public MujocoSystemInterfaceTest,
