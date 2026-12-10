@@ -386,6 +386,10 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   // Check for headless mode
   const bool headless = hardware_interface::parse_bool(get_hardware_parameter("headless").value_or("false"));
 
+  // Selects how position PID controllers compute their derivative term
+  pid_derivative_on_measurement_ = parse_position_pid_derivative_on_measurement(
+      get_hardware_parameter_or("position_pid_type", "derivative_on_error"));
+
   const std::string mujoco_model_topic = get_hardware_parameter_or("mujoco_model_topic", "/mujoco_robot_description");
 
   // Construct the simulation wrapper with the loaded parameters.
@@ -1226,6 +1230,15 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
 #endif
   };
 
+  auto pid_compute_command_with_error_dot = [](auto& pid, const auto& error, const auto& error_dot,
+                                               const auto& period_t) -> double {
+#if ROS_DISTRO_HUMBLE
+    return pid->computeCommand(error, error_dot, period_t);
+#else
+    return pid->compute_command(error, error_dot, period_t);
+#endif
+  };
+
   mjData* control_data = plugin_instances_.empty() ? mj_data_control_ : simulation_->acquire_data_snapshot();
 
   // Mirror the sim's actual ctrl so entries we do not command below (e.g., passive actuators)
@@ -1246,7 +1259,16 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     else if (actuator.is_position_pid_control_enabled)
     {
       const double error = actuator.position_interface.command_ - control_state_.qpos[actuator.mj_pos_adr];
-      control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.pos_pid, error, period);
+      if (pid_derivative_on_measurement_)
+      {
+        const double error_dot = -actuator.velocity_interface.state_;
+        control_data->ctrl[actuator.mj_actuator_id] =
+            pid_compute_command_with_error_dot(actuator.pos_pid, error, error_dot, period);
+      }
+      else
+      {
+        control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.pos_pid, error, period);
+      }
     }
     else if (actuator.is_velocity_control_enabled)
     {
