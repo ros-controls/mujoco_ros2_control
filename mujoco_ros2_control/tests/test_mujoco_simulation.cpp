@@ -160,10 +160,6 @@ protected:
     spin_thread_ = std::thread([this]() { executor_->spin(); });
 
     sim_ = std::make_unique<mujoco_ros2_control::MujocoSimulation>();
-
-    pause_client_ = create_client<mujoco_ros2_control_msgs::srv::SetPause>(service_namespace() + "/set_pause");
-    step_client_ =
-        create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() + "/step_simulation");
   }
 
   void TearDown() override
@@ -247,12 +243,18 @@ protected:
     });
   };
 
-  // Pause or resume through the set_pause service.
+  // Pause or resume through the set_pause service. The first call must come from the test thread.
+  // Clients are created lazily, after the sim has created its services: on Humble a client created
+  // before its server can pass wait_for_service yet never receive the response.
   bool set_paused(bool paused)
   {
-    if (!pause_client_->wait_for_service(std::chrono::seconds(5)))
+    if (!pause_client_)
     {
-      return false;
+      pause_client_ = create_client<mujoco_ros2_control_msgs::srv::SetPause>(service_namespace() + "/set_pause");
+      if (!pause_client_->wait_for_service(std::chrono::seconds(5)))
+      {
+        return false;
+      }
     }
     auto req = std::make_shared<mujoco_ros2_control_msgs::srv::SetPause::Request>();
     req->paused = paused;
@@ -263,7 +265,12 @@ protected:
   // Request steps through the step_simulation service without waiting for the result.
   auto request_steps(uint32_t steps)
   {
-    EXPECT_TRUE(step_client_->wait_for_service(std::chrono::seconds(5))) << "step_simulation service not found";
+    if (!step_client_)
+    {
+      step_client_ =
+          create_client<mujoco_ros2_control_msgs::srv::StepSimulation>(service_namespace() + "/step_simulation");
+      EXPECT_TRUE(step_client_->wait_for_service(std::chrono::seconds(5))) << "step_simulation service not found";
+    }
     auto req = std::make_shared<mujoco_ros2_control_msgs::srv::StepSimulation::Request>();
     req->steps = steps;
     return step_client_->async_send_request(req);
@@ -443,7 +450,7 @@ TEST_F(MujocoSimulationTest, ResumeAbortDuringStepDoesNotUnderflowPendingSteps)
   });
 
   ASSERT_TRUE(start_paused());
-  fired = false;  // arm now: the callback also runs while unpaused, which must not trigger it
+  fired = false;  // arm now that the test thread owns pause_client_
 
   auto step_future = request_steps(100);
   ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
