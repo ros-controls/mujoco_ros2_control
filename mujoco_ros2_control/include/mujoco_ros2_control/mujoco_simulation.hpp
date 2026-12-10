@@ -200,6 +200,13 @@ public:
   void set_pre_step_callback(PreStepCallback callback);
 
   /**
+   * @brief Set the body that the viewer camera tracks.
+   *
+   * Must be called before start_physics_thread(). An empty name keeps the default camera.
+   */
+  void set_camera_track_body(const std::string& body_name);
+
+  /**
    * @brief Start the physics thread. Must be called after load_model().
    */
   void start_physics_thread();
@@ -498,6 +505,9 @@ private:
   // System information
   std::string model_path_;
   std::string mujoco_model_topic_;
+
+  // Name of the body the viewer camera tracks once the model is loaded (empty = no tracking).
+  std::string camera_track_body_;
 
   // MuJoCo data pointers, these are the primary containers used by the physics simulation.
   // It is generally not recommended to interact with them directly.
