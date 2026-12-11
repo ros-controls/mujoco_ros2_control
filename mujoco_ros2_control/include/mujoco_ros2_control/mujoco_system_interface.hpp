@@ -21,6 +21,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -113,6 +114,13 @@ public:
   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous_state) override;
 
+  /**
+   * @brief With `export_transmission_actuators`, refuses a switch that would command a joint together with one of its
+   * transmission's actuators, or only some of a transmission's joints.
+   */
+  hardware_interface::return_type prepare_command_mode_switch(const std::vector<std::string>& start_interfaces,
+                                                              const std::vector<std::string>& stop_interfaces) override;
+
   hardware_interface::return_type perform_command_mode_switch(const std::vector<std::string>& start_interfaces,
                                                               const std::vector<std::string>& stop_interfaces) override;
 
@@ -139,8 +147,13 @@ public:
    *
    * This method takes the command inputs for the joints from the ROS 2 control interface and translates them into
    * appropriate commands for the actuators in the MuJoCo simulation, considering any loaded transmissions or directly.
+   *
+   * @param claimed_commands_only Only the command of each joint's active control mode goes into the transmissions,
+   * the rest as NaN, and an actuator keeps its own command wherever its transmission yields NaN. write() uses it with
+   * `export_transmission_actuators`, so that a controller can command an exported transmission actuator directly while
+   * the joints mapped onto it are idle. Initialization doesn't, so that the initial joint positions reach the actuators.
    */
-  void joint_command_to_actuator_command();
+  void joint_command_to_actuator_command(bool claimed_commands_only = false);
 
   /**
    * @brief Returns a copy of the MuJoCo model.
@@ -173,9 +186,9 @@ private:
   /// One exported interface: the double it mirrors, and where it comes from.
   struct InterfaceBinding
   {
-    std::string prefix;          ///< joint or sensor name
+    std::string prefix;          ///< joint, actuator or sensor name
     std::string interface_name;  ///< exported interface name, e.g. hardware_interface::HW_IF_POSITION
-    double* value;               ///< storage inside urdf_joint_data_ / *_sensor_data_
+    double* value;               ///< storage inside urdf_joint_data_ / mujoco_actuator_data_ / *_sensor_data_
   };
 
   /// Enumerates every state interface to export, in export order.
@@ -233,7 +246,9 @@ private:
    *
    * Will pull transmission information from the provided HardwareInfo, and map it to the appropriate
    * joints/actuators in the sim's mujoco data. This is primarily used to have cases where the URDF
-   * specifies the transmission ratios between joints and physical actuators.
+   * specifies the transmission ratios between joints and physical actuators. With `export_transmission_actuators`, it
+   * also collects the actuators to export as their own interfaces next to the joints, as a real robot's hardware
+   * interface exposes its motors.
    */
   bool register_transmissions(const hardware_interface::HardwareInfo& info);
 
@@ -419,6 +434,15 @@ private:
   // Transmission instances
   std::unique_ptr<pluginlib::ClassLoader<transmission_interface::TransmissionLoader>> transmission_loader_ = nullptr;
   std::vector<std::shared_ptr<transmission_interface::Transmission>> transmission_instances_;
+
+  // Hardware parameter `export_transmission_actuators`
+  bool export_transmission_actuators_{ false };
+  // Transmission actuators exported as their own interfaces, pointing into mujoco_actuator_data_
+  std::vector<MuJoCoActuatorData*> exported_actuators_;
+  // Their command interfaces come last among the exported ones, from this index on
+  std::size_t first_actuator_command_binding_{ 0 };
+  // Command interfaces currently claimed by controllers, as "<name>/<interface>"
+  std::set<std::string> claimed_command_interfaces_;
 
   // Plugin loader and instances
   std::unique_ptr<pluginlib::ClassLoader<mujoco_ros2_control_plugins::MuJoCoROS2ControlPluginBase>> plugin_loader_ =

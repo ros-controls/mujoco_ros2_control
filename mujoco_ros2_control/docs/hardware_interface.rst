@@ -41,6 +41,11 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: also export the actuators of the <transmission>s as their own state and
+            command interfaces, next to the joints. Defaults to false.
+            See "Transmission Actuators" below. -->
+       <param name="export_transmission_actuators">false</param>
+
        <!-- Optional: name of a MuJoCo free joint whose odometry is published as a
             nav_msgs/Odometry message. -->
        <param name="odom_free_joint_name">floating_base_joint</param>
@@ -69,6 +74,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
      - string
      - ``/mujoco_robot_description``
    * - ``headless``
+     - bool
+     - ``false``
+   * - ``export_transmission_actuators``
      - bool
      - ``false``
    * - ``sim_speed_factor``
@@ -136,6 +144,8 @@ Joints
 Joints in the ``ros2_control`` interface are mapped to actuators defined in the MJCF, either directly or as transmission interfaces.
 If a joint is listed in a ``<transmission>`` and also has an MJCF actuator driving a joint of the same name, the transmission is applied to both commands and states.
 For example, a ``SimpleTransmission`` with ``mechanical_reduction`` 2.0 drives the actuator to twice the joint command and reports half the actuator position as the joint state.
+A transmission actuator marked ``read_only="true"`` is one the transmission only reads, for instance a coupling input commanded through another transmission.
+Claiming the transmission's joints does not change the control mode of a read-only actuator (requires a ``ros2_control`` version with ``ActuatorInfo::read_only``, not available on Humble).
 The system supports different joint control modes based on the actuator type and available command interfaces.
 
 MuJoCo's PD-level ``ctrl`` input is used for direct position, velocity, or effort control.
@@ -233,6 +243,28 @@ For instance,
 Note that a MuJoCo actuator has a single ``ctrl`` input, and there is no mechanism to inform a plugin that a command mode has changed.
 For this reason a joint driven by a plugin actuator must declare exactly one command interface; declaring more fails initialization with an error.
 Users should understand the limitations and handle their own plugin implementations accordingly.
+
+Transmission Actuators
+~~~~~~~~~~~~~~~~~~~~~~
+
+Hardware interfaces of real robots often expose the motors behind a transmission as well as the joints, so a controller can command either.
+Setting ``export_transmission_actuators`` to ``true`` does the same in simulation: every actuator named in a ``<transmission>`` gets
+``position``, ``velocity`` and ``effort`` state interfaces under its transmission name, plus the command interfaces its MuJoCo actuator
+supports when commanded directly (same rules as in the table above). An actuator named like a ``ros2_control`` joint,
+as a 1:1 ``SimpleTransmission`` often names it, is not exported: the joint already exports that name, and the actuator
+stays reachable through the joint.
+
+The joint states keep coming from the transmissions, whichever side is commanded.
+Only the command of a joint's active control mode goes into its transmission, the others go in as ``NaN``,
+and an actuator keeps its own command wherever its transmission yields ``NaN``.
+A joint that no controller commands therefore leaves its actuators to whoever commands them directly.
+To keep that consistent, a controller switch is refused if it would
+
+* command a joint and one of the actuators of its transmission at the same time, or
+* command some joints of a transmission but not all of them.
+
+A ``read_only`` actuator (see `Joints`_) doesn't count as part of the transmissions that only read it: commanding it
+directly doesn't conflict with commanding their joints.
 
 Grippers and Mimic Joints
 --------------------------
