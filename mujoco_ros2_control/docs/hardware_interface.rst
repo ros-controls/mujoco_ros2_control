@@ -204,6 +204,21 @@ integrated-velocity dynamics.
 
    The ``torque`` and ``force`` command/state interfaces are semantically equivalent to ``effort`` and map to the same underlying data in the sim.
 
+Released Command Interfaces
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When a controller releases a command interface, e.g. when it is deactivated, the actuator behaves as follows until a
+command interface of the joint is claimed again:
+
+* **position**: The actuator holds the last commanded position. With a position PID, the PID keeps tracking the last
+  setpoint.
+* **velocity** and **effort**: The actuator ``ctrl`` input is set to zero. A ``velocity`` actuator stops the joint, a
+  velocity PID is no longer computed, and a ``motor`` actuator applies no torque, so for example an arm falls under
+  gravity. Claim a position interface to hold such a joint in place.
+
+Claiming a command interface resets the PID of that interface, so no integral term is carried over from a previous use.
+Plugin actuators are not affected, and keep their last ``ctrl`` input when the command interface is released.
+
 .. _plugin_actuators:
 
 Plugin Actuators

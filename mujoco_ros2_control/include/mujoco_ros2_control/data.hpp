@@ -93,7 +93,7 @@ struct InterfaceData
  * @param has_pos_pid Boolean flag indicating if a position PID controller is configured.
  * @param has_vel_pid Boolean flag indicating if a velocity PID controller is configured.
  * @param is_stopped Boolean flag indicating that the actuator control is held at zero, since its velocity or
- *        effort command interface has been released.
+ *        effort command interface has been released. Never set for plugin actuators.
  */
 struct MuJoCoActuatorData
 {
@@ -118,8 +118,6 @@ struct MuJoCoActuatorData
   bool is_effort_control_enabled{ false };
   bool has_pos_pid{ false };
   bool has_vel_pid{ false };
-  // Set when a velocity or effort command interface has been released. The actuator control is then held
-  // at zero until a command interface is claimed again, instead of keeping the last command indefinitely.
   bool is_stopped{ false };
 
   void copy_state_to_transmission()

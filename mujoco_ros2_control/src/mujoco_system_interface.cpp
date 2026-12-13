@@ -954,15 +954,18 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
     joint_it->is_effort_control_enabled = false;
     for (auto* actuator_it : actuators)
     {
-      // Releasing a velocity or effort command stops the actuator. Position commands are kept, such that
-      // released position actuators hold their last position.
+      // Releasing a velocity or effort command stops the actuator. Released position actuators hold their last
+      // position, and a position PID keeps running on its last setpoint. Plugin actuators are left untouched, since
+      // their ctrl input is interpreted by the plugin and zero is not necessarily a safe value.
+      const bool release = !enabled && actuator_it->actuator_type != ActuatorType::PLUGIN;
       actuator_it->is_stopped =
-          !enabled && (actuator_it->is_velocity_control_enabled || actuator_it->is_velocity_pid_control_enabled ||
-                       actuator_it->is_effort_control_enabled);
+          release && (actuator_it->is_velocity_control_enabled || actuator_it->is_velocity_pid_control_enabled ||
+                      actuator_it->is_effort_control_enabled);
+      const bool hold_position_pid = release && actuator_it->is_position_pid_control_enabled;
       actuator_it->is_position_control_enabled = false;
       actuator_it->is_velocity_control_enabled = false;
       actuator_it->is_effort_control_enabled = false;
-      actuator_it->is_position_pid_control_enabled = false;
+      actuator_it->is_position_pid_control_enabled = hold_position_pid;
       actuator_it->is_velocity_pid_control_enabled = false;
     }
 
@@ -978,6 +981,11 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
       {
         actuator_it->is_position_control_enabled = (actuator_it->pos_pid == nullptr);
         actuator_it->is_position_pid_control_enabled = (actuator_it->pos_pid != nullptr);
+        if (actuator_it->pos_pid)
+        {
+          // Do not carry the integral and derivative state over from a previous claim
+          actuator_it->pos_pid->reset();
+        }
       }
       joint_it->is_position_control_enabled = true;
       RCLCPP_INFO(get_logger(), "Joint %s: position control enabled (velocity, effort disabled)", joint_name.c_str());
@@ -988,6 +996,11 @@ MujocoSystemInterface::perform_command_mode_switch(const std::vector<std::string
       {
         actuator_it->is_velocity_control_enabled = (actuator_it->vel_pid == nullptr);
         actuator_it->is_velocity_pid_control_enabled = (actuator_it->vel_pid != nullptr);
+        if (actuator_it->vel_pid)
+        {
+          // Do not carry the integral and derivative state over from a previous claim
+          actuator_it->vel_pid->reset();
+        }
       }
       joint_it->is_velocity_control_enabled = true;
       RCLCPP_INFO(get_logger(), "Joint %s: velocity control enabled (position, effort disabled)", joint_name.c_str());
