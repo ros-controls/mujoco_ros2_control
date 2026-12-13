@@ -388,9 +388,13 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
 
   const std::string mujoco_model_topic = get_hardware_parameter_or("mujoco_model_topic", "/mujoco_robot_description");
 
+  // Optional: body for the viewer camera to track on startup
+  const std::string camera_tracked_body = get_hardware_parameter_or("camera_tracked_body", "");
+
   // Construct the simulation wrapper with the loaded parameters.
   simulation_ = std::make_unique<MujocoSimulation>();
-  if (!simulation_->initialize(get_node(), model_path, mujoco_model_topic, sim_speed_factor, headless))
+  if (!simulation_->initialize(get_node(), model_path, mujoco_model_topic, sim_speed_factor, headless,
+                               camera_tracked_body))
   {
     return hardware_interface::CallbackReturn::ERROR;
   }
@@ -2483,6 +2487,11 @@ void MujocoSystemInterface::get_model(mjModel*& dest)
 void MujocoSystemInterface::get_data(mjData*& dest)
 {
   simulation_->copy_physics_data(dest);
+}
+
+mjvCamera MujocoSystemInterface::get_camera() const
+{
+  return simulation_->camera();
 }
 
 void MujocoSystemInterface::set_data(mjData* mj_data)
