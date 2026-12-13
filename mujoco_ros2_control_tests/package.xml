@@ -20,6 +20,8 @@
   <test_depend>ament_cmake_ros</test_depend>
   <test_depend>ament_index_python</test_depend>
   <test_depend>controller_manager</test_depend>
+  <!-- controller_manager.test_utils moved to controller_manager_testing with Lyrical -->
+  <test_depend condition="$ROS_DISTRO >= lyrical">controller_manager_testing</test_depend>
   <test_depend>controller_manager_msgs</test_depend>
   <test_depend>geometry_msgs</test_depend>
   <test_depend>hardware_interface</test_depend>
