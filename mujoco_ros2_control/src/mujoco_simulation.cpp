@@ -20,7 +20,9 @@
 #include "mujoco_ros2_control/mujoco_simulation.hpp"
 #include "array_safety.h"
 #include "mujoco_ros2_control/sim_display_text.hpp"
+#include "render_loop_exit.hpp"
 
+#include <dlfcn.h>
 #include <unistd.h>
 #include <cerrno>
 #include <chrono>
@@ -29,14 +31,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include <std_msgs/msg/string.hpp>
 
@@ -219,36 +223,9 @@ private:
   std::atomic<bool>& step_requested_;
 };
 
-// return the path to the directory containing the current executable
-// used to determine the location of auto-loaded plugin libraries
-static std::string getExecutableDir()
+static rclcpp::Logger pluginLogger()
 {
-  constexpr char kPathSep = '/';
-
-  // Determine the executable location while respecting symlinks, as the plugins are installed
-  // next to the ros2 control node's executable
-  std::string real_path = [&]() -> std::string {
-    std::ifstream f("/proc/self/cmdline");
-    std::string argv0;
-    std::getline(f, argv0, '\0');
-    return argv0;
-  }();
-
-  if (real_path.empty())
-  {
-    return "";
-  }
-
-  for (std::size_t i = real_path.size() - 1; i > 0; --i)
-  {
-    if (real_path.c_str()[i] == kPathSep)
-    {
-      return real_path.substr(0, i);
-    }
-  }
-
-  // don't scan through the entire file system's root
-  return "";
+  return rclcpp::get_logger("mujoco_ros2_control.plugin_loader");
 }
 
 // Load all .so plugins from a directory, following symlinks, this is different from the upstream
@@ -259,6 +236,11 @@ static void loadPluginsFromDirectory(const std::string& plugin_dir)
   {
     return;
   }
+
+  // Prevent loading of duplicate libraries (with the same filename), remembering where each one came from.
+  // Static because MuJoCo's plugin registry is process-global: a library loaded once stays loaded for every
+  // simulation in this process, so the bookkeeping must outlive a single scan.
+  static std::unordered_map<std::string, std::string> loaded_libraries;
 
   for (const auto& entry : std::filesystem::directory_iterator(plugin_dir, ec))
   {
@@ -272,23 +254,57 @@ static void loadPluginsFromDirectory(const std::string& plugin_dir)
     {
       continue;
     }
+    const auto [loaded_it, inserted] = loaded_libraries.emplace(path.filename().string(), path.string());
+    if (!inserted)
+    {
+      // Same filename from a different directory is likely a shadowed plugin, so make that visible.
+      if (loaded_it->second != path.string())
+      {
+        RCLCPP_WARN(pluginLogger(),
+                    "Skipping library '%s' because a library with the same filename was already loaded from '%s'",
+                    path.c_str(), loaded_it->second.c_str());
+      }
+      else
+      {
+        RCLCPP_INFO(pluginLogger(), "Skipping already loaded library: '%s' in the directory: '%s'",
+                    path.filename().c_str(), path.parent_path().c_str());
+      }
+      continue;
+    }
 
     int before = mjp_pluginCount();
     mj_loadPluginLibrary(path.c_str());
     int after = mjp_pluginCount();
     if (after > before)
     {
-      std::printf("Plugins registered by library '%s':\n", path.filename().c_str());
+      RCLCPP_INFO(pluginLogger(), "Plugins registered by library '%s':", path.filename().c_str());
       for (int i = before; i < after; ++i)
       {
-        std::printf("    %s\n", mjp_getPluginAtSlot(i)->name);
+        RCLCPP_INFO(pluginLogger(), "    %s", mjp_getPluginAtSlot(i)->name);
       }
     }
     else
     {
-      std::printf("No plugins loaded from: '%s':\n", path.filename().c_str());
+      RCLCPP_INFO(pluginLogger(), "No plugins loaded from: '%s'", path.c_str());
     }
   }
+}
+
+// Looks up the installed mujoco simulate application's directory to include upstream mujoco plugins.
+static std::vector<std::string> mujocoLibraryPluginDirs()
+{
+  Dl_info info;
+  if (dladdr(reinterpret_cast<void*>(&mj_loadPluginLibrary), &info) == 0 || info.dli_fname == nullptr)
+  {
+    return {};
+  }
+
+  // Resolves symlinks and relative paths so that the parent path is the actual location of library
+  std::error_code ec;
+  const std::filesystem::path lib_path = std::filesystem::weakly_canonical(info.dli_fname, ec);
+  const std::filesystem::path lib_dir = (ec ? std::filesystem::path(info.dli_fname) : lib_path).parent_path();
+  RCLCPP_INFO(pluginLogger(), "Looking for stock MuJoCo plugins relative to: %s", lib_dir.c_str());
+  return { (lib_dir / MUJOCO_PLUGIN_DIR).string(), (lib_dir / ".." / "bin" / MUJOCO_PLUGIN_DIR).string() };
 }
 
 // scan for libraries in the plugin directory to load additional plugins
@@ -298,21 +314,26 @@ static void scanPluginLibraries()
   int nplugin = mjp_pluginCount();
   if (nplugin)
   {
-    std::printf("Built-in plugins:\n");
+    RCLCPP_INFO(pluginLogger(), "Built-in plugins:");
     for (int i = 0; i < nplugin; ++i)
     {
-      std::printf("    %s\n", mjp_getPluginAtSlot(i)->name);
+      RCLCPP_INFO(pluginLogger(), "    %s", mjp_getPluginAtSlot(i)->name);
     }
   }
 
-  // try to open the ${EXECDIR}/MUJOCO_PLUGIN_DIR directory
-  // ${EXECDIR} is the directory containing the simulate binary itself
-  // MUJOCO_PLUGIN_DIR is the MUJOCO_PLUGIN_DIR preprocessor macro
-  const std::string executable_dir = getExecutableDir();
-  if (!executable_dir.empty())
+  // Scan directories explicitly requested through MUJOCO_PLUGIN_PATH
+  if (const char* plugin_path = std::getenv("MUJOCO_PLUGIN_PATH"))
   {
-    const std::string plugin_dir = executable_dir + "/" + MUJOCO_PLUGIN_DIR;
-    loadPluginsFromDirectory(plugin_dir);
+    std::stringstream paths(plugin_path);
+    std::string plugin_dir;
+    while (std::getline(paths, plugin_dir, ':'))
+    {
+      if (!plugin_dir.empty())
+      {
+        RCLCPP_INFO(pluginLogger(), "Loading MuJoCo plugins from MUJOCO_PLUGIN_PATH entry: %s", plugin_dir.c_str());
+        loadPluginsFromDirectory(plugin_dir);
+      }
+    }
   }
 
   // Then try to find all packages that registered mujoco plugins via the ament resource index
@@ -335,9 +356,16 @@ static void scanPluginLibraries()
     {
       const std::string plugin_dir = prefix + "/" + content;
 #endif
-      std::printf("Loading MuJoCo plugins from package '%s': %s\n", package_name.c_str(), plugin_dir.c_str());
+      RCLCPP_INFO(pluginLogger(), "Loading MuJoCo plugins from package '%s': %s", package_name.c_str(),
+                  plugin_dir.c_str());
       loadPluginsFromDirectory(plugin_dir);
     }
+  }
+
+  // Lastly, include mujoco stock plugins
+  for (const auto& plugin_dir : mujocoLibraryPluginDirs())
+  {
+    loadPluginsFromDirectory(plugin_dir);
   }
 }
 
@@ -529,6 +557,7 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
                                   const std::string& mujoco_model_topic, double sim_speed_factor, bool headless,
                                   const std::string& camera_tracked_body)
 {
+  explicit_shutdown_requested_.store(false);
   node_ = node;
   model_path_ = model_path;
   mujoco_model_topic_ = mujoco_model_topic;
@@ -625,6 +654,12 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
       // Blocks until terminated
       RCLCPP_INFO(get_logger(), "Starting the MuJoCo rendering thread...");
       sim_->RenderLoop();
+
+      if (detail::handle_render_loop_exit(sim_->exitrequest, explicit_shutdown_requested_,
+                                          node_->get_node_base_interface()->get_context()))
+      {
+        RCLCPP_INFO(get_logger(), "MuJoCo rendering window closed; shut down its ROS context.");
+      }
     });
   }
 
@@ -722,6 +757,19 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
       mj_copyData(snapshot_read_, mj_model_, mj_data_);
       refresh_data_snapshot();
       publish_control_state();
+    }
+
+    // if there is an id set in the global settings, use that as the initial fixed camera
+    if (mj_model_->vis.global.cameraid >= 0 && mj_model_->vis.global.cameraid < mj_model_->ncam)
+    {
+      sim_->cam.fixedcamid = mj_model_->vis.global.cameraid;
+      sim_->cam.type = mjCAMERA_FIXED;
+    }
+
+    // otherwise use default free camera
+    else
+    {
+      mjv_defaultFreeCamera(mj_model_, &sim_->cam);
     }
   }
   if (!mj_data_ || !snapshot_write_ || !snapshot_read_)
@@ -843,11 +891,16 @@ void MujocoSimulation::start_physics_thread()
 
 void MujocoSimulation::shutdown()
 {
+  explicit_shutdown_requested_.store(true);
+
   // If sim_ is created and running, clean shut it down
   if (sim_)
   {
     sim_->exitrequest.store(true);
     sim_->run = false;
+
+    // Unblock any pending step_simulation call so its executor thread is not held until timeout.
+    abort_pending_steps(false);
 
     if (physics_thread_.joinable())
     {
@@ -896,6 +949,9 @@ void MujocoSimulation::reset_world_state(bool fill_initial_state,
   // Reset applied forces
   std::fill(mj_data_->qfrc_applied, mj_data_->qfrc_applied + mj_model_->nv, 0.0);
   std::fill(mj_data_->xfrc_applied, mj_data_->xfrc_applied + 6 * mj_model_->nbody, 0.0);
+
+  // Restore equality-constraint activations to their MJCF defaults
+  std::copy(mj_model_->eq_active0, mj_model_->eq_active0 + mj_model_->neq, mj_data_->eq_active);
 
   {
     // Clear staged control inputs so stale commands from before the reset are not re-applied
@@ -1009,14 +1065,7 @@ void MujocoSimulation::set_pause_callback(const std::shared_ptr<mujoco_ros2_cont
     // immediately rather than waiting for the physics loop to detect the transition.
     // This ensures step_simulation_callback unblocks and frees its executor thread
     // without any additional latency.
-    const uint32_t pending = pending_steps_.load();
-    if (pending > 0)
-    {
-      RCLCPP_WARN(get_logger(), "Resuming simulation while %u step(s) were pending; aborting.", pending);
-      pending_steps_.store(0);
-      steps_interrupted_.store(true);
-      steps_cv_.notify_all();
-    }
+    abort_pending_steps(false);
   }
 
   response->success = true;
@@ -1028,10 +1077,20 @@ void MujocoSimulation::step_simulation_callback(
     const std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Request> request,
     std::shared_ptr<mujoco_ros2_control_msgs::srv::StepSimulation::Response> response)
 {
+  // Hold the lock across the run/exitrequest checks and the fetch_add so an abort cannot land between them.
+  std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   if (sim_->run)
   {
     response->success = false;
     response->message = "Cannot step simulation: simulation is not paused.";
+    RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
+    return;
+  }
+
+  if (sim_->exitrequest.load())
+  {
+    response->success = false;
+    response->message = "Cannot step simulation: simulation is shutting down.";
     RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
     return;
   }
@@ -1054,11 +1113,13 @@ void MujocoSimulation::step_simulation_callback(
   const auto timeout =
       std::chrono::milliseconds(std::max(static_cast<uint64_t>(30000), static_cast<uint64_t>(request->steps) * 10));
 
-  std::unique_lock<std::mutex> lock(steps_cv_mutex_);
   const bool completed = steps_cv_.wait_for(lock, timeout, [this] { return pending_steps_.load() == 0; });
 
   if (!completed)
   {
+    // Drop the unfinished steps; mark any in-flight step aborted so it cannot decrement a newer request.
+    pending_steps_.store(0);
+    step_aborted_.store(true);
     response->success = false;
     response->message = "Timeout waiting for " + std::to_string(request->steps) + " simulation step(s).";
     RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
@@ -1271,6 +1332,27 @@ void MujocoSimulation::apply_joint_state_overrides(const sensor_msgs::msg::Joint
   }
 }
 
+void MujocoSimulation::abort_pending_steps(bool diverged)
+{
+  uint32_t pending;
+  {
+    // It is possible that the notify can land between the check and block, so we hold onto
+    // the lock to make sure that doesn't happen.
+    const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+    pending = pending_steps_.exchange(0);
+    step_aborted_.store(true);
+    if (pending > 0)
+    {
+      (diverged ? step_diverged_ : steps_interrupted_).store(true);
+    }
+  }
+  if (pending > 0)
+  {
+    RCLCPP_WARN(get_logger(), "Aborting %u pending simulation step(s).", pending);
+    steps_cv_.notify_all();
+  }
+}
+
 bool MujocoSimulation::set_free_joint_states(
     const std::vector<mujoco_ros2_control_msgs::msg::FreeJointState>& free_joints, std::string& error_message)
 {
@@ -1435,7 +1517,7 @@ void MujocoSimulation::physics_loop()
   // run until asked to exit
   while (!sim_->exitrequest.load())
   {
-    // sleep for 1 ms or yield, to let main thread run
+    // sleep for 20% of the timestep (max 1 ms) or yield, to let main thread run
     //  yield results in busy wait - which has better timing but kills battery life
     if (sim_->run && sim_->busywait)
     {
@@ -1443,7 +1525,7 @@ void MujocoSimulation::physics_loop()
     }
     else
     {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(physics_loop_sleep_duration(mj_model_->opt.timestep));
     }
 
     {
@@ -1478,13 +1560,10 @@ void MujocoSimulation::physics_loop()
         {
           // If the sim was unpaused while a StepSimulation call was in progress,
           // abort the remaining pending steps so the service call unblocks cleanly.
-          if (pending_steps_.load() > 0)
+          // Lock-free check first: this runs every tick and pending_steps_ is almost always 0 here.
+          if (pending_steps_.load(std::memory_order_relaxed) > 0)
           {
-            RCLCPP_WARN(get_logger(), "Simulation resumed while %u step(s) were still pending; aborting.",
-                        pending_steps_.load());
-            pending_steps_.store(0);
-            steps_interrupted_.store(true);
-            steps_cv_.notify_all();
+            abort_pending_steps(false);
           }
 
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
@@ -1619,7 +1698,6 @@ void MujocoSimulation::physics_loop()
           // Translate keyboard 'S' presses into single pending steps.
           if (keyboard_step_requested_.exchange(false))
           {
-            step_diverged_.store(false);
             pending_steps_.fetch_add(1);
           }
 
@@ -1631,6 +1709,7 @@ void MujocoSimulation::physics_loop()
           // (try_publish) has time to flush between steps, matching play mode behavior.
           if (pending_steps_.load() > 0)
           {
+            step_aborted_.store(false);
             pre_step_callback_(mj_data_);
             mj_step(mj_model_, mj_data_);
             publish_control_state();
@@ -1639,23 +1718,23 @@ void MujocoSimulation::physics_loop()
             const char* message = Diverged(mj_model_->opt.disableflags, mj_data_);
             if (message)
             {
-              pending_steps_.store(0);
-              step_diverged_.store(true);
+              abort_pending_steps(true);
               mju::strcpy_arr(sim_->load_error, message);
-              steps_cv_.notify_all();
             }
             else
             {
               sim_->AddToHistory();
-              pending_steps_.fetch_sub(1);
               step_count_.fetch_add(1);
-              steps_cv_.notify_all();
+              {
+                // Ensure we can never decrement past 0, which can happen if an abort zeros out the count
+                const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+                // A step aborted mid-flight must not decrement a newer request's count
+                if (!step_aborted_.load() && pending_steps_.load() > 0 && pending_steps_.fetch_sub(1) == 1)
+                {
+                  steps_cv_.notify_all();
+                }
+              }
               update_sim_display();
-            }
-
-            if (pending_steps_.load() == 0)
-            {
-              sim_->speed_changed = true;
             }
           }
           else

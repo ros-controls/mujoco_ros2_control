@@ -18,13 +18,16 @@
  */
 
 #include "mujoco_ros2_control/mujoco_system_interface.hpp"
+#include "mujoco_ros2_control/utils.hpp"
 
 #include <fmt/compile.h>
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -32,6 +35,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 #include <tinyxml2.h>
 #include <unordered_map>
@@ -50,26 +55,6 @@ using namespace std::chrono_literals;
 
 namespace
 {
-std::optional<std::string> get_hardware_parameter(const hardware_interface::HardwareInfo& hardware_info,
-                                                  const std::string& key)
-{
-  if (auto it = hardware_info.hardware_parameters.find(key); it != hardware_info.hardware_parameters.end())
-  {
-    return it->second;
-  }
-  return std::nullopt;
-}
-
-std::string get_hardware_parameter_or(const hardware_interface::HardwareInfo& hardware_info, const std::string& key,
-                                      const std::string& default_value)
-{
-  if (auto it = hardware_info.hardware_parameters.find(key); it != hardware_info.hardware_parameters.end())
-  {
-    return it->second;
-  }
-  return default_value;
-}
-
 bool is_mimic_joint(const std::string& joint_name, const hardware_interface::HardwareInfo& hardware_info)
 {
   for (const auto& joint : hardware_info.joints)
@@ -80,6 +65,27 @@ bool is_mimic_joint(const std::string& joint_name, const hardware_interface::Har
     }
   }
   return false;
+}
+
+/**
+ * Returns the largest MJCF `interval` period (s) among a ros2_control sensor's underlying MJCF sensors, so the
+ * slowest component (e.g. of an IMU's quat/gyro/accel) sets the refresh rate. Returns 0 when none set an
+ * interval, or when this MuJoCo predates sensor intervals.
+ */
+double get_mjcf_sensor_interval(const mjModel* model, std::initializer_list<int> sensor_ids)
+{
+  double period = 0.0;
+// ponytail: guarded at the first release known to have sensor_interval; lower it if an older one has it.
+#if mjVERSION_HEADER >= 3012000
+  for (const int id : sensor_ids)
+  {
+    period = std::max(period, static_cast<double>(model->sensor_interval[2 * id]));
+  }
+#else
+  (void)model;
+  (void)sensor_ids;
+#endif
+  return period;
 }
 
 }  // namespace
@@ -108,6 +114,13 @@ ActuatorType getActuatorType(const mjModel* mj_model, int mujoco_actuator_id)
 {
   // Returns the MuJoCo actuator type based on the compiled actuator settings.
   ActuatorType actuator_type = ActuatorType::UNKNOWN;
+
+  // If it's a plugin then we don't worry about the parameters and use it directly.
+  if (mj_model->actuator_plugin[mujoco_actuator_id] != -1)
+  {
+    return ActuatorType::PLUGIN;
+  }
+
   const int dyntype = mj_model->actuator_dyntype[mujoco_actuator_id];
   const int gaintype = mj_model->actuator_gaintype[mujoco_actuator_id];
   const int biastype = mj_model->actuator_biastype[mujoco_actuator_id];
@@ -188,11 +201,12 @@ std::vector<std::string> get_joint_actuator_names(const std::string& joint_name,
     {
       if (joint.name == joint_name)
       {
-        // A MuJoCo actuator/joint sharing the joint name takes precedence: this is a direct 1:1 mapping
+        // Same-named actuator: values still flow through the transmission (see
+        // for_each_matched_joint_actuator() below), only the control mode is set here.
         if (get_actuator_id(joint_name, mj_model) != -1)
         {
-          RCLCPP_INFO(rclcpp::get_logger("MujocoSystemInterface"), "Found direct actuator match for joint '%s'",
-                      joint_name.c_str());
+          RCLCPP_INFO(rclcpp::get_logger("MujocoSystemInterface"), "Joint '%s' is driven by transmission '%s'",
+                      joint_name.c_str(), transmission.name.c_str());
           return { joint_name };
         }
         // Otherwise the joint is driven through the transmission: it maps to all the transmission's actuators
@@ -281,6 +295,10 @@ MujocoSystemInterface::~MujocoSystemInterface()
   {
     mj_deleteData(mj_data_control_);
   }
+  if (mj_data_read_)
+  {
+    mj_deleteData(mj_data_read_);
+  }
 
   // Tear down the actual simulation
   simulation_.reset();
@@ -300,43 +318,13 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
     return hardware_interface::CallbackReturn::ERROR;
   }
 
-  // Load the model path from hardware parameters
-  const auto model_path_maybe = get_hardware_parameter(get_hardware_info(), "mujoco_model");
-  std::string model_path;
-  if (!model_path_maybe.has_value())
-  {
-    RCLCPP_INFO(get_logger(), "Parameter 'mujoco_model' not found in URDF.");
-    model_path.clear();
-  }
-  else
-  {
-    model_path = model_path_maybe.value();
-    // trim the trailing and leading whitespaces
-    model_path.erase(0, model_path.find_first_not_of(" \t\n\r\f\v"));
-    model_path.erase(model_path.find_last_not_of(" \t\n\r\f\v") + 1);
-    const std::filesystem::path path_to_file(model_path);
-    if (!std::filesystem::exists(path_to_file))
-    {
-      RCLCPP_FATAL(get_logger(), "MuJoCo model file '%s' does not exist!", model_path.c_str());
-      return hardware_interface::CallbackReturn::ERROR;
-    }
-    RCLCPP_INFO(get_logger(), "Loading 'mujoco_model' from: '%s'", model_path.c_str());
-  }
-
-  // Pull the initial speed factor from the hardware parameters, if present
-  const double sim_speed_factor =
-      std::stod(get_hardware_parameter(get_hardware_info(), "sim_speed_factor").value_or("-1"));
-
-  // Check for headless mode
-  const bool headless =
-      hardware_interface::parse_bool(get_hardware_parameter(get_hardware_info(), "headless").value_or("false"));
-
-  // Optional: body for the viewer camera to track on startup
-  const std::string camera_tracked_body = get_hardware_parameter_or(get_hardware_info(), "camera_tracked_body", "");
-
   // Construct and start the ROS node spinning
   /// The PIDs config file
-  const auto pids_config_file = get_hardware_parameter(get_hardware_info(), "pids_config_file");
+  // Read from the URDF only: the node does not exist yet, and this file is what seeds its parameters.
+  const auto pids_config_file =
+      get_hardware_info().hardware_parameters.count("pids_config_file") ?
+          std::optional<std::string>(get_hardware_info().hardware_parameters.at("pids_config_file")) :
+          std::nullopt;
   rclcpp::NodeOptions node_options;
   node_options.append_parameter_override("use_sim_time", rclcpp::ParameterValue(true));
   node_options.automatically_declare_parameters_from_overrides(true);
@@ -369,8 +357,41 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   executor_thread_ = std::thread([this]() { executor_->spin(); });
   RCLCPP_INFO(get_logger(), "Executor thread started.");
 
-  const std::string mujoco_model_topic =
-      get_hardware_parameter_or(get_hardware_info(), "mujoco_model_topic", "/mujoco_robot_description");
+  // Load the model path from hardware parameters
+  const auto model_path_maybe = get_hardware_parameter("mujoco_model");
+  std::string model_path;
+  if (!model_path_maybe.has_value())
+  {
+    RCLCPP_INFO(get_logger(), "Parameter 'mujoco_model' not found in URDF.");
+    model_path.clear();
+  }
+  else
+  {
+    model_path = model_path_maybe.value();
+    // trim the trailing and leading whitespaces
+    model_path.erase(0, model_path.find_first_not_of(" \t\n\r\f\v"));
+    model_path.erase(model_path.find_last_not_of(" \t\n\r\f\v") + 1);
+    const std::filesystem::path path_to_file(model_path);
+    if (!std::filesystem::exists(path_to_file))
+    {
+      RCLCPP_FATAL(get_logger(), "MuJoCo model file '%s' does not exist!", model_path.c_str());
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    RCLCPP_INFO(get_logger(), "Loading 'mujoco_model' from: '%s'", model_path.c_str());
+  }
+
+  // Pull the initial speed factor from the hardware parameters, if present
+  const double sim_speed_factor = std::stod(get_hardware_parameter("sim_speed_factor").value_or("-1"));
+
+  // Check for headless mode
+  const bool headless = hardware_interface::parse_bool(get_hardware_parameter("headless").value_or("false"));
+
+  const std::string mujoco_model_topic = get_hardware_parameter_or("mujoco_model_topic", "/mujoco_robot_description");
+
+  // Optional: body for the viewer camera to track on startup
+  const auto& hw_params = get_hardware_info().hardware_parameters;
+  const std::string camera_tracked_body =
+      hw_params.count("camera_tracked_body") ? hw_params.at("camera_tracked_body") : std::string();
 
   // Construct the simulation wrapper with the loaded parameters.
   simulation_ = std::make_unique<MujocoSimulation>();
@@ -414,8 +435,7 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   }
 
   // Check for free joint
-  std::string odom_free_joint_name =
-      get_hardware_parameter_or(get_hardware_info(), "odom_free_joint_name", "floating_base_joint");
+  std::string odom_free_joint_name = get_hardware_parameter_or("odom_free_joint_name", "floating_base_joint");
   for (int i = 0; i < simulation_->model()->njnt; ++i)
   {
     const char* joint_name = mj_id2name(simulation_->model(), mjtObj::mjOBJ_JOINT, i);
@@ -441,8 +461,7 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   if (free_joint_id_ != -1)
   {
     // Odometry publisher
-    std::string odom_topic_name =
-        get_hardware_parameter_or(get_hardware_info(), "odom_topic", "/simulator/floating_base_state");
+    std::string odom_topic_name = get_hardware_parameter_or("odom_topic", "/simulator/floating_base_state");
     floating_base_publisher_ = get_node()->create_publisher<nav_msgs::msg::Odometry>(odom_topic_name, 100);
     floating_base_realtime_publisher_ =
         std::make_shared<realtime_tools::RealtimePublisher<nav_msgs::msg::Odometry>>(floating_base_publisher_);
@@ -470,6 +489,11 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   }
   initialize_initial_positions(get_hardware_info());
   set_initial_pose();
+
+#if !ROS_DISTRO_HUMBLE
+  // Build the owned handles now that the joint/sensor doubles have their initial values.
+  build_interface_handles();
+#endif
 
   // Store initial state for reset_world service
   simulation_->capture_initial_state();
@@ -511,9 +535,9 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
-std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_state_interfaces()
+std::vector<MujocoSystemInterface::InterfaceBinding> MujocoSystemInterface::collect_state_interface_bindings()
 {
-  std::vector<hardware_interface::StateInterface> new_state_interfaces;
+  std::vector<InterfaceBinding> bindings;
 
   // Joint state interfaces
   for (auto& joint : urdf_joint_data_)
@@ -525,18 +549,16 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
       {
         if (state_if.name == hardware_interface::HW_IF_POSITION)
         {
-          new_state_interfaces.emplace_back(joint.name, hardware_interface::HW_IF_POSITION,
-                                            &joint.position_interface.state_);
+          bindings.push_back({ joint.name, hardware_interface::HW_IF_POSITION, &joint.position_interface.state_ });
         }
         else if (state_if.name == hardware_interface::HW_IF_VELOCITY)
         {
-          new_state_interfaces.emplace_back(joint.name, hardware_interface::HW_IF_VELOCITY,
-                                            &joint.velocity_interface.state_);
+          bindings.push_back({ joint.name, hardware_interface::HW_IF_VELOCITY, &joint.velocity_interface.state_ });
         }
         else if (state_if.name == hardware_interface::HW_IF_EFFORT ||
                  state_if.name == hardware_interface::HW_IF_TORQUE || state_if.name == hardware_interface::HW_IF_FORCE)
         {
-          new_state_interfaces.emplace_back(joint.name, state_if.name, &joint.effort_interface.state_);
+          bindings.push_back({ joint.name, state_if.name, &joint.effort_interface.state_ });
         }
       }
     }
@@ -555,27 +577,27 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
       {
         if (state_if.name == "force.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.force.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.force.data.x() });
         }
         else if (state_if.name == "force.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.force.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.force.data.y() });
         }
         else if (state_if.name == "force.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.force.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.force.data.z() });
         }
         else if (state_if.name == "torque.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.torque.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.torque.data.x() });
         }
         else if (state_if.name == "torque.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.torque.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.torque.data.y() });
         }
         else if (state_if.name == "torque.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.torque.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.torque.data.z() });
         }
       }
     }
@@ -594,43 +616,43 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
       {
         if (state_if.name == "orientation.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.x() });
         }
         else if (state_if.name == "orientation.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.y() });
         }
         else if (state_if.name == "orientation.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.z() });
         }
         else if (state_if.name == "orientation.w")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.w());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.w() });
         }
         else if (state_if.name == "angular_velocity.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.angular_velocity.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.angular_velocity.data.x() });
         }
         else if (state_if.name == "angular_velocity.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.angular_velocity.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.angular_velocity.data.y() });
         }
         else if (state_if.name == "angular_velocity.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.angular_velocity.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.angular_velocity.data.z() });
         }
         else if (state_if.name == "linear_acceleration.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.linear_acceleration.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.linear_acceleration.data.x() });
         }
         else if (state_if.name == "linear_acceleration.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.linear_acceleration.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.linear_acceleration.data.y() });
         }
         else if (state_if.name == "linear_acceleration.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.linear_acceleration.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.linear_acceleration.data.z() });
         }
         // Add covariance interfaces, these aren't currently used but some controllers require them.
         // TODO: Is there MuJoCo covariance data we could use?
@@ -640,7 +662,7 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
           size_t idx = std::stoul(state_if.name.substr(23));
           if (idx < sensor.orientation_covariance.size())
           {
-            new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation_covariance[idx]);
+            bindings.push_back({ sensor.name, state_if.name, &sensor.orientation_covariance[idx] });
           }
         }
         else if (state_if.name.find("angular_velocity_covariance") == 0)
@@ -649,7 +671,7 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
           size_t idx = std::stoul(state_if.name.substr(28));
           if (idx < sensor.angular_velocity_covariance.size())
           {
-            new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.angular_velocity_covariance[idx]);
+            bindings.push_back({ sensor.name, state_if.name, &sensor.angular_velocity_covariance[idx] });
           }
         }
         else if (state_if.name.find("linear_acceleration_covariance") == 0)
@@ -658,7 +680,7 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
           size_t idx = std::stoul(state_if.name.substr(31));
           if (idx < sensor.linear_acceleration_covariance.size())
           {
-            new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.linear_acceleration_covariance[idx]);
+            bindings.push_back({ sensor.name, state_if.name, &sensor.linear_acceleration_covariance[idx] });
           }
         }
       }
@@ -678,31 +700,31 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
       {
         if (state_if.name == "position.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.position.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.position.data.x() });
         }
         else if (state_if.name == "position.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.position.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.position.data.y() });
         }
         else if (state_if.name == "position.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.position.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.position.data.z() });
         }
         else if (state_if.name == "orientation.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.x() });
         }
         else if (state_if.name == "orientation.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.y() });
         }
         else if (state_if.name == "orientation.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.z() });
         }
         else if (state_if.name == "orientation.w")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.orientation.data.w());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.orientation.data.w() });
         }
       }
     }
@@ -721,26 +743,26 @@ std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_st
       {
         if (state_if.name == "magnetic_field.x")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.magnetic_field.data.x());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.magnetic_field.data.x() });
         }
         else if (state_if.name == "magnetic_field.y")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.magnetic_field.data.y());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.magnetic_field.data.y() });
         }
         else if (state_if.name == "magnetic_field.z")
         {
-          new_state_interfaces.emplace_back(sensor.name, state_if.name, &sensor.magnetic_field.data.z());
+          bindings.push_back({ sensor.name, state_if.name, &sensor.magnetic_field.data.z() });
         }
       }
     }
   }
 
-  return new_state_interfaces;
+  return bindings;
 }
 
-std::vector<hardware_interface::CommandInterface> MujocoSystemInterface::export_command_interfaces()
+std::vector<MujocoSystemInterface::InterfaceBinding> MujocoSystemInterface::collect_command_interface_bindings()
 {
-  std::vector<hardware_interface::CommandInterface> new_command_interfaces;
+  std::vector<InterfaceBinding> bindings;
 
   // Joint command interfaces
   for (auto& joint : urdf_joint_data_)
@@ -752,26 +774,113 @@ std::vector<hardware_interface::CommandInterface> MujocoSystemInterface::export_
       {
         if (command_if.name.find(hardware_interface::HW_IF_POSITION) != std::string::npos)
         {
-          new_command_interfaces.emplace_back(joint.name, hardware_interface::HW_IF_POSITION,
-                                              &joint.position_interface.command_);
+          bindings.push_back({ joint.name, hardware_interface::HW_IF_POSITION, &joint.position_interface.command_ });
         }
         else if (command_if.name.find(hardware_interface::HW_IF_VELOCITY) != std::string::npos)
         {
-          new_command_interfaces.emplace_back(joint.name, hardware_interface::HW_IF_VELOCITY,
-                                              &joint.velocity_interface.command_);
+          bindings.push_back({ joint.name, hardware_interface::HW_IF_VELOCITY, &joint.velocity_interface.command_ });
         }
         else if (command_if.name == hardware_interface::HW_IF_EFFORT ||
                  command_if.name == hardware_interface::HW_IF_TORQUE ||
                  command_if.name == hardware_interface::HW_IF_FORCE)
         {
-          new_command_interfaces.emplace_back(joint.name, command_if.name, &joint.effort_interface.command_);
+          bindings.push_back({ joint.name, command_if.name, &joint.effort_interface.command_ });
         }
       }
     }
   }
 
+  return bindings;
+}
+
+#if ROS_DISTRO_HUMBLE
+std::vector<hardware_interface::StateInterface> MujocoSystemInterface::export_state_interfaces()
+{
+  std::vector<hardware_interface::StateInterface> new_state_interfaces;
+  for (const auto& binding : collect_state_interface_bindings())
+  {
+    new_state_interfaces.emplace_back(binding.prefix, binding.interface_name, binding.value);
+  }
+  return new_state_interfaces;
+}
+
+std::vector<hardware_interface::CommandInterface> MujocoSystemInterface::export_command_interfaces()
+{
+  std::vector<hardware_interface::CommandInterface> new_command_interfaces;
+  for (const auto& binding : collect_command_interface_bindings())
+  {
+    new_command_interfaces.emplace_back(binding.prefix, binding.interface_name, binding.value);
+  }
   return new_command_interfaces;
 }
+#else
+template <typename InterfaceT>
+std::vector<MujocoSystemInterface::HandleBinding<InterfaceT>>
+MujocoSystemInterface::build_bindings(const std::vector<InterfaceBinding>& bindings)
+{
+  std::vector<HandleBinding<InterfaceT>> handle_bindings;
+  handle_bindings.reserve(bindings.size());
+  for (const auto& binding : bindings)
+  {
+    auto handle = std::make_shared<InterfaceT>(binding.prefix, binding.interface_name);
+    // Seed from the current value so a read/write before the next cycle sees the same value.
+    std::ignore = handle->set_value(*binding.value, true);
+    handle_bindings.push_back({ std::move(handle), binding.value });
+  }
+  return handle_bindings;
+}
+
+void MujocoSystemInterface::build_interface_handles()
+{
+  state_bindings_ = build_bindings<hardware_interface::StateInterface>(collect_state_interface_bindings());
+  command_bindings_ = build_bindings<hardware_interface::CommandInterface>(collect_command_interface_bindings());
+}
+
+std::vector<hardware_interface::StateInterface::ConstSharedPtr> MujocoSystemInterface::on_export_state_interfaces()
+{
+  std::vector<hardware_interface::StateInterface::ConstSharedPtr> state_interfaces;
+  state_interfaces.reserve(state_bindings_.size());
+  for (const auto& binding : state_bindings_)
+  {
+    state_interfaces.push_back(binding.handle);
+  }
+  return state_interfaces;
+}
+
+std::vector<hardware_interface::CommandInterface::SharedPtr> MujocoSystemInterface::on_export_command_interfaces()
+{
+  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces;
+  command_interfaces.reserve(command_bindings_.size());
+  for (const auto& binding : command_bindings_)
+  {
+    command_interfaces.push_back(binding.handle);
+  }
+  return command_interfaces;
+}
+
+template <typename InterfaceT>
+void MujocoSystemInterface::push_bindings_to_interfaces(const std::vector<HandleBinding<InterfaceT>>& bindings,
+                                                        bool wait_for_lock)
+{
+  for (const auto& binding : bindings)
+  {
+    std::ignore = binding.handle->set_value(*binding.value, wait_for_lock);
+  }
+}
+
+void MujocoSystemInterface::pull_commands_from_interfaces()
+{
+  for (const auto& binding : command_bindings_)
+  {
+    // Non-blocking: on a lock miss, leave the previous command in place.
+    double command = *binding.value;
+    if (binding.handle->get_value(command, false))
+    {
+      *binding.value = command;
+    }
+  }
+}
+#endif
 
 hardware_interface::CallbackReturn MujocoSystemInterface::on_activate(const rclcpp_lifecycle::State& /*previous_state*/)
 {
@@ -917,6 +1026,34 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
   // Snapshot the per-step control state to avoid having to copy the whole scene data.
   simulation_->copy_control_state(control_state_);
 
+  // Let plugins rewrite the state, in order, before anything below reads it.
+  if (mj_data_read_)
+  {
+    const auto to_data = [](mjtNum* dst, const std::vector<mjtNum>& src) {
+      mju_copy(dst, src.data(), static_cast<int>(src.size()));
+    };
+    const auto from_data = [](std::vector<mjtNum>& dst, const mjtNum* src) {
+      std::copy(src, src + dst.size(), dst.begin());
+    };
+    mj_data_read_->time = control_state_.time;
+    to_data(mj_data_read_->qpos, control_state_.qpos);
+    to_data(mj_data_read_->qvel, control_state_.qvel);
+    to_data(mj_data_read_->act, control_state_.act);
+    to_data(mj_data_read_->qfrc_actuator, control_state_.qfrc_actuator);
+    to_data(mj_data_read_->sensordata, control_state_.sensordata);
+    to_data(mj_data_read_->ctrl, control_state_.ctrl);
+    for (auto& plugin : plugin_instances_)
+    {
+      plugin->update_read(simulation_->model(), mj_data_read_);
+    }
+    from_data(control_state_.qpos, mj_data_read_->qpos);
+    from_data(control_state_.qvel, mj_data_read_->qvel);
+    from_data(control_state_.act, mj_data_read_->act);
+    from_data(control_state_.qfrc_actuator, mj_data_read_->qfrc_actuator);
+    from_data(control_state_.sensordata, mj_data_read_->sensordata);
+    from_data(control_state_.ctrl, mj_data_read_->ctrl);
+  }
+
   // Joint states
   actuator_state_msg_.header.stamp = time;
   actuator_state_msg_.position.clear();
@@ -946,6 +1083,10 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
   // IMU Sensor data
   for (auto& data : imu_sensor_data_)
   {
+    if (!data.update_rate.is_update_due(control_state_.time))
+    {
+      continue;
+    }
     data.orientation.data.w() = control_state_.sensordata[data.orientation.mj_sensor_index];
     data.orientation.data.x() = control_state_.sensordata[data.orientation.mj_sensor_index + 1];
     data.orientation.data.y() = control_state_.sensordata[data.orientation.mj_sensor_index + 2];
@@ -958,11 +1099,19 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
     data.linear_acceleration.data.x() = control_state_.sensordata[data.linear_acceleration.mj_sensor_index];
     data.linear_acceleration.data.y() = control_state_.sensordata[data.linear_acceleration.mj_sensor_index + 1];
     data.linear_acceleration.data.z() = control_state_.sensordata[data.linear_acceleration.mj_sensor_index + 2];
+
+    add_sensor_noise(data.orientation.data, data.orientation_noise_stddev, data.noise);
+    add_sensor_noise(data.angular_velocity.data, data.angular_velocity_noise_stddev, data.noise);
+    add_sensor_noise(data.linear_acceleration.data, data.linear_acceleration_noise_stddev, data.noise);
   }
 
   // FT Sensor data
   for (auto& data : ft_sensor_data_)
   {
+    if (!data.update_rate.is_update_due(control_state_.time))
+    {
+      continue;
+    }
     data.force.data.x() = -control_state_.sensordata[data.force.mj_sensor_index];
     data.force.data.y() = -control_state_.sensordata[data.force.mj_sensor_index + 1];
     data.force.data.z() = -control_state_.sensordata[data.force.mj_sensor_index + 2];
@@ -970,11 +1119,18 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
     data.torque.data.x() = -control_state_.sensordata[data.torque.mj_sensor_index];
     data.torque.data.y() = -control_state_.sensordata[data.torque.mj_sensor_index + 1];
     data.torque.data.z() = -control_state_.sensordata[data.torque.mj_sensor_index + 2];
+
+    add_sensor_noise(data.force.data, data.force_noise_stddev, data.noise);
+    add_sensor_noise(data.torque.data, data.torque_noise_stddev, data.noise);
   }
 
   // pose sensor data
   for (auto& data : pose_sensor_data_)
   {
+    if (!data.update_rate.is_update_due(control_state_.time))
+    {
+      continue;
+    }
     data.position.data.x() = control_state_.sensordata[data.position.mj_sensor_index];
     data.position.data.y() = control_state_.sensordata[data.position.mj_sensor_index + 1];
     data.position.data.z() = control_state_.sensordata[data.position.mj_sensor_index + 2];
@@ -983,14 +1139,23 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
     data.orientation.data.x() = control_state_.sensordata[data.orientation.mj_sensor_index + 1];
     data.orientation.data.y() = control_state_.sensordata[data.orientation.mj_sensor_index + 2];
     data.orientation.data.z() = control_state_.sensordata[data.orientation.mj_sensor_index + 3];
+
+    add_sensor_noise(data.position.data, data.position_noise_stddev, data.noise);
+    add_sensor_noise(data.orientation.data, data.orientation_noise_stddev, data.noise);
   }
 
   // Magnetometer sensor data
   for (auto& data : magnetometer_sensor_data_)
   {
+    if (!data.update_rate.is_update_due(control_state_.time))
+    {
+      continue;
+    }
     data.magnetic_field.data.x() = control_state_.sensordata[data.magnetic_field.mj_sensor_index];
     data.magnetic_field.data.y() = control_state_.sensordata[data.magnetic_field.mj_sensor_index + 1];
     data.magnetic_field.data.z() = control_state_.sensordata[data.magnetic_field.mj_sensor_index + 2];
+
+    add_sensor_noise(data.magnetic_field.data, data.magnetic_field_noise_stddev, data.noise);
   }
 
   // Publish Odometry
@@ -1026,12 +1191,22 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
 #endif
   }
 
+#if !ROS_DISTRO_HUMBLE
+  // Refresh the exported StateInterface handles now that state has been updated.
+  push_bindings_to_interfaces(state_bindings_, /*wait_for_lock=*/false);
+#endif
+
   return hardware_interface::return_type::OK;
 }
 
 hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time& /*time*/,
                                                              const rclcpp::Duration& period)
 {
+#if !ROS_DISTRO_HUMBLE
+  // Refresh command_ doubles from the exported CommandInterface handles before using them below.
+  pull_commands_from_interfaces();
+#endif
+
   // Update mimic joints
   for (auto& joint : urdf_joint_data_)
   {
@@ -1098,7 +1273,7 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
   // immediately before they are sent to the simulation.
   for (auto& plugin : plugin_instances_)
   {
-    plugin->update(simulation_->model(), control_data);
+    plugin->update_write(simulation_->model(), control_data);
   }
 
   // Trigger to simulation to update its control inputs (this locks)
@@ -1107,20 +1282,30 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
   return hardware_interface::return_type::OK;
 }
 
-void MujocoSystemInterface::actuator_state_to_joint_state()
+template <typename Fn>
+void for_each_matched_joint_actuator(std::vector<URDFJointData>& joints, std::vector<MuJoCoActuatorData>& actuators,
+                                     Fn&& fn)
 {
-  // Copy state for every joint that does not have a transmission
-  for (auto& joint : urdf_joint_data_)
+  for (auto& joint : joints)
   {
-    std::for_each(mujoco_actuator_data_.begin(), mujoco_actuator_data_.end(), [&](auto& actuator_interface) {
+    std::for_each(actuators.begin(), actuators.end(), [&](auto& actuator_interface) {
       if (actuator_interface.joint_name == joint.name)
       {
-        joint.position_interface.transmission_passthrough_ = actuator_interface.position_interface.state_;
-        joint.velocity_interface.transmission_passthrough_ = actuator_interface.velocity_interface.state_;
-        joint.effort_interface.transmission_passthrough_ = actuator_interface.effort_interface.state_;
+        fn(joint, actuator_interface);
       }
     });
   }
+}
+
+void MujocoSystemInterface::actuator_state_to_joint_state()
+{
+  // Seed the passthrough from the direct name match. This is the only source for a joint with no
+  // transmission; for a joint that has one, the transmission overwrites it below.
+  for_each_matched_joint_actuator(urdf_joint_data_, mujoco_actuator_data_, [](auto& joint, auto& actuator_interface) {
+    joint.position_interface.transmission_passthrough_ = actuator_interface.position_interface.state_;
+    joint.velocity_interface.transmission_passthrough_ = actuator_interface.velocity_interface.state_;
+    joint.effort_interface.transmission_passthrough_ = actuator_interface.effort_interface.state_;
+  });
 
   // Use transmission to get joint state from actuator
   // actuator: MuJoCo -> transmission
@@ -1138,7 +1323,19 @@ void MujocoSystemInterface::actuator_state_to_joint_state()
 
 void MujocoSystemInterface::joint_command_to_actuator_command()
 {
-  // Transmissions
+  // Seed the passthrough from the direct name match, same as actuator_state_to_joint_state(), so both
+  // directions apply it before the transmission step below overwrites it.
+  for_each_matched_joint_actuator(urdf_joint_data_, mujoco_actuator_data_, [](auto& joint, auto& actuator_interface) {
+    if (actuator_interface.actuator_type == ActuatorType::PASSIVE)
+    {
+      return;
+    }
+    actuator_interface.position_interface.transmission_passthrough_ = joint.position_interface.command_;
+    actuator_interface.velocity_interface.transmission_passthrough_ = joint.velocity_interface.command_;
+    actuator_interface.effort_interface.transmission_passthrough_ = joint.effort_interface.command_;
+  });
+
+  // Use transmission to transform joint command to actuator space
   std::for_each(urdf_joint_data_.begin(), urdf_joint_data_.end(),
                 [](auto& joint_interface) { joint_interface.copy_command_to_transmission(); });
 
@@ -1149,20 +1346,6 @@ void MujocoSystemInterface::joint_command_to_actuator_command()
   // set the commands to the MuJoCo actuators
   std::for_each(mujoco_actuator_data_.begin(), mujoco_actuator_data_.end(),
                 [](auto& actuator_interface) { actuator_interface.copy_command_from_transmission(); });
-
-  // If the actuator name and joint name is same (which is the case for non transmission joints), we need to copy
-  // the command from joint to actuator here as there is no transmission instance to do that.
-  for (auto& joint : urdf_joint_data_)
-  {
-    std::for_each(mujoco_actuator_data_.begin(), mujoco_actuator_data_.end(), [&](auto& actuator_interface) {
-      if (actuator_interface.joint_name == joint.name && actuator_interface.actuator_type != ActuatorType::PASSIVE)
-      {
-        actuator_interface.position_interface.command_ = joint.position_interface.command_;
-        actuator_interface.velocity_interface.command_ = joint.velocity_interface.command_;
-        actuator_interface.effort_interface.command_ = joint.effort_interface.command_;
-      }
-    });
-  }
 }
 
 bool MujocoSystemInterface::register_mujoco_actuators()
@@ -1173,16 +1356,16 @@ bool MujocoSystemInterface::register_mujoco_actuators()
   // Pull the name of the file to load for starting config, if present. We only override start position if that
   // parameter exists and it is not an empty string
   override_mujoco_actuator_positions_ = false;
-  auto it = get_hardware_info().hardware_parameters.find("override_start_position_file");
-  if (it != get_hardware_info().hardware_parameters.end())
+  const auto override_start_position_file_maybe = get_hardware_parameter("override_start_position_file");
+  if (override_start_position_file_maybe.has_value())
   {
-    override_mujoco_actuator_positions_ = !it->second.empty();
+    override_mujoco_actuator_positions_ = !override_start_position_file_maybe->empty();
   }
 
   // If we have that file present, load the initial positions from that file to the appropriate simulation_->data() structures
   if (override_mujoco_actuator_positions_)
   {
-    std::string override_start_position_file = it->second;
+    const std::string& override_start_position_file = *override_start_position_file_maybe;
     bool success = set_override_start_positions(override_start_position_file);
     if (!success)
     {
@@ -1295,7 +1478,7 @@ bool MujocoSystemInterface::register_mujoco_actuators()
       actuator_data.vel_pid = std::make_shared<control_toolbox::PidROS>(
           get_node(), "pid_gains.velocity." + actuator_data.joint_name, false);
       actuator_data.vel_pid->initPid();
-      const auto gains = actuator_data.pos_pid->getGains();
+      const auto gains = actuator_data.vel_pid->getGains();
 #else
       actuator_data.vel_pid = std::make_shared<control_toolbox::PidROS>(
           get_node(), "pid_gains.velocity." + actuator_data.joint_name, "", false);
@@ -1349,7 +1532,7 @@ bool MujocoSystemInterface::register_mujoco_actuators()
   // Override initial positions with a keyframe if specified
   if (!override_mujoco_actuator_positions_)
   {
-    const std::string keyframe_name = get_hardware_parameter_or(get_hardware_info(), "initial_keyframe", "");
+    const std::string keyframe_name = get_hardware_parameter_or("initial_keyframe", "");
     if (!keyframe_name.empty())
     {
       initial_keyframe_ = keyframe_name;
@@ -1468,6 +1651,18 @@ void MujocoSystemInterface::register_urdf_joints(const hardware_interface::Hardw
                     joint.name.c_str());
       }
     }
+    // A plugin actuator has one ctrl input and no way to be told which command mode is active, so more than one
+    // command interface would be ambiguous. Fail loudly instead of letting the last-registered mode win silently.
+    if (joint.command_interfaces.size() > 1 &&
+        std::any_of(joint_actuators.begin(), joint_actuators.end(),
+                    [](const MuJoCoActuatorData* actuator) { return actuator->actuator_type == ActuatorType::PLUGIN; }))
+    {
+      throw std::runtime_error("Joint '" + joint.name +
+                               "' is driven by a MuJoCo plugin actuator, which supports exactly one command interface, "
+                               "but " +
+                               std::to_string(joint.command_interfaces.size()) + " were declared.");
+    }
+
     const bool actuator_exists = !joint_actuators.empty();
     // This isn't a failure the joint just won't be controllable
     RCLCPP_INFO_EXPRESSION(get_logger(), !actuator_exists && !joint_data.is_mimic,
@@ -1560,9 +1755,11 @@ void MujocoSystemInterface::register_urdf_joints(const hardware_interface::Hardw
           // Position command interface
           // Direct control for position actuators; position PID required for velocity, motor, or custom actuators.
 
-          if (actuator_it->actuator_type == ActuatorType::POSITION)
+          if (actuator_it->actuator_type == ActuatorType::POSITION || actuator_it->actuator_type == ActuatorType::PLUGIN)
           {
-            RCLCPP_INFO(get_logger(), "Using MuJoCo position actuator for the joint : '%s'", actuator_name.c_str());
+            RCLCPP_INFO(get_logger(), "Using MuJoCo %s actuator for the joint : '%s'",
+                        actuator_it->actuator_type == ActuatorType::PLUGIN ? "plugin (direct ctrl)" : "position",
+                        actuator_name.c_str());
             // Direct position control enabled for position actuator
             actuator_it->is_position_control_enabled = true;
           }
@@ -1601,9 +1798,11 @@ void MujocoSystemInterface::register_urdf_joints(const hardware_interface::Hardw
               get_logger(), actuator_it->actuator_type == ActuatorType::POSITION,
               "Velocity command interface for the joint : %s is not supported with position actuator",
               actuator_name.c_str());
-          if (actuator_it->actuator_type == ActuatorType::VELOCITY)
+          if (actuator_it->actuator_type == ActuatorType::VELOCITY || actuator_it->actuator_type == ActuatorType::PLUGIN)
           {
-            RCLCPP_INFO(get_logger(), "Using MuJoCo velocity actuator for the joint : '%s'", actuator_name.c_str());
+            RCLCPP_INFO(get_logger(), "Using MuJoCo %s actuator for the joint : '%s'",
+                        actuator_it->actuator_type == ActuatorType::PLUGIN ? "plugin (direct ctrl)" : "velocity",
+                        actuator_name.c_str());
             // Direct velocity control enabled for velocity actuator
             actuator_it->is_velocity_control_enabled = true;
           }
@@ -1644,9 +1843,11 @@ void MujocoSystemInterface::register_urdf_joints(const hardware_interface::Hardw
               "Effort command interface for the joint : %s is not supported with position or velocity actuator."
               "Skipping it.",
               actuator_name.c_str());
-          if (actuator_it->actuator_type == ActuatorType::MOTOR || actuator_it->actuator_type == ActuatorType::CUSTOM)
+          if (actuator_it->actuator_type == ActuatorType::MOTOR || actuator_it->actuator_type == ActuatorType::CUSTOM ||
+              actuator_it->actuator_type == ActuatorType::PLUGIN)
           {
-            RCLCPP_INFO(get_logger(), "Using MuJoCo motor or custom actuator for the joint : '%s'",
+            RCLCPP_INFO(get_logger(), "Using MuJoCo %s actuator for the joint : '%s'",
+                        actuator_it->actuator_type == ActuatorType::PLUGIN ? "plugin (direct ctrl)" : "motor or custom",
                         actuator_name.c_str());
             // Direct effort control enabled for MOTOR or CUSTOM actuator
             actuator_it->is_effort_control_enabled = true;
@@ -1929,10 +2130,8 @@ void MujocoSystemInterface::register_sensors(const hardware_interface::HardwareI
     {
       FTSensorData sensor_data;
       sensor_data.name = sensor_name;
-      sensor_data.force.name =
-          mujoco_sensor_name + get_hardware_parameter_or(get_hardware_info(), "force_mjcf_suffix", "_force");
-      sensor_data.torque.name =
-          mujoco_sensor_name + get_hardware_parameter_or(get_hardware_info(), "torque_mjcf_suffix", "_torque");
+      sensor_data.force.name = mujoco_sensor_name + get_hardware_parameter_or("force_mjcf_suffix", "_force");
+      sensor_data.torque.name = mujoco_sensor_name + get_hardware_parameter_or("torque_mjcf_suffix", "_torque");
 
       int force_sensor_id = mj_name2id(simulation_->model(), mjOBJ_SENSOR, sensor_data.force.name.c_str());
       int torque_sensor_id = mj_name2id(simulation_->model(), mjOBJ_SENSOR, sensor_data.torque.name.c_str());
@@ -1947,19 +2146,28 @@ void MujocoSystemInterface::register_sensors(const hardware_interface::HardwareI
       sensor_data.force.mj_sensor_index = simulation_->model()->sensor_adr[force_sensor_id];
       sensor_data.torque.mj_sensor_index = simulation_->model()->sensor_adr[torque_sensor_id];
 
+      // Noise magnitude sourced from the MJCF sensors' own `noise` attribute; see register_sensors() doc.
+      sensor_data.force_noise_stddev = simulation_->model()->sensor_noise[force_sensor_id];
+      sensor_data.torque_noise_stddev = simulation_->model()->sensor_noise[torque_sensor_id];
+      sensor_data.noise.distribution = get_noise_distribution(sensor);
+      sensor_data.update_rate.period = get_sensor_update_period(
+          sensor, get_mjcf_sensor_interval(simulation_->model(), { force_sensor_id, torque_sensor_id }));
+
+      log_sensor_components_noise(get_logger(), sensor_data.noise.distribution,
+                                  { { sensor_data.force.name, sensor_data.force_noise_stddev },
+                                    { sensor_data.torque.name, sensor_data.torque_noise_stddev } });
+
       ft_sensor_data_.push_back(sensor_data);
     }
     else if (mujoco_type == MUJOCO_TYPE_IMU)
     {
       IMUSensorData sensor_data;
       sensor_data.name = sensor_name;
-      sensor_data.orientation.name =
-          mujoco_sensor_name + get_hardware_parameter_or(get_hardware_info(), "orientation_mjcf_suffix", "_quat");
+      sensor_data.orientation.name = mujoco_sensor_name + get_hardware_parameter_or("orientation_mjcf_suffix", "_quat");
       sensor_data.angular_velocity.name =
-          mujoco_sensor_name + get_hardware_parameter_or(get_hardware_info(), "angular_velocity_mjcf_suffix", "_gyro");
+          mujoco_sensor_name + get_hardware_parameter_or("angular_velocity_mjcf_suffix", "_gyro");
       sensor_data.linear_acceleration.name =
-          mujoco_sensor_name +
-          get_hardware_parameter_or(get_hardware_info(), "linear_acceleration_mjcf_suffix", "_accel");
+          mujoco_sensor_name + get_hardware_parameter_or("linear_acceleration_mjcf_suffix", "_accel");
 
       // Initialize to all zeros as we do not use these yet.
       sensor_data.orientation_covariance.resize(9, 0.0);
@@ -1988,16 +2196,35 @@ void MujocoSystemInterface::register_sensors(const hardware_interface::HardwareI
       sensor_data.angular_velocity.mj_sensor_index = simulation_->model()->sensor_adr[gyro_id];
       sensor_data.linear_acceleration.mj_sensor_index = simulation_->model()->sensor_adr[accel_id];
 
+      // Noise magnitude sourced from the MJCF sensors' own `noise` attribute; see register_sensors() doc.
+      sensor_data.orientation_noise_stddev = simulation_->model()->sensor_noise[quat_id];
+      sensor_data.angular_velocity_noise_stddev = simulation_->model()->sensor_noise[gyro_id];
+      sensor_data.linear_acceleration_noise_stddev = simulation_->model()->sensor_noise[accel_id];
+      sensor_data.noise.distribution = get_noise_distribution(sensor);
+      sensor_data.update_rate.period = get_sensor_update_period(
+          sensor, get_mjcf_sensor_interval(simulation_->model(), { quat_id, gyro_id, accel_id }));
+
+      log_sensor_components_noise(
+          get_logger(), sensor_data.noise.distribution,
+          { { sensor_data.orientation.name, sensor_data.orientation_noise_stddev },
+            { sensor_data.angular_velocity.name, sensor_data.angular_velocity_noise_stddev },
+            { sensor_data.linear_acceleration.name, sensor_data.linear_acceleration_noise_stddev } });
+
+      // Surface the configured noise as diagonal covariance for consumers that expect an uncertainty
+      // estimate (off-diagonal terms stay 0, i.e. axes are assumed independent). Stays all-zero, as before
+      // noise support existed, when the corresponding *_noise_stddev is left at its 0 default.
+      set_diagonal_covariance(sensor_data.orientation_covariance, sensor_data.orientation_noise_stddev);
+      set_diagonal_covariance(sensor_data.angular_velocity_covariance, sensor_data.angular_velocity_noise_stddev);
+      set_diagonal_covariance(sensor_data.linear_acceleration_covariance, sensor_data.linear_acceleration_noise_stddev);
+
       imu_sensor_data_.push_back(sensor_data);
     }
     else if (mujoco_type == MUJOCO_TYPE_POSE)
     {
       SitePoseData sensor_data;
       sensor_data.name = sensor_name;
-      sensor_data.position.name =
-          mujoco_sensor_name + get_hardware_parameter_or(get_hardware_info(), "position_mjcf_suffix", "_pos");
-      sensor_data.orientation.name =
-          mujoco_sensor_name + get_hardware_parameter_or(get_hardware_info(), "orientation_mjcf_suffix", "_quat");
+      sensor_data.position.name = mujoco_sensor_name + get_hardware_parameter_or("position_mjcf_suffix", "_pos");
+      sensor_data.orientation.name = mujoco_sensor_name + get_hardware_parameter_or("orientation_mjcf_suffix", "_quat");
 
       const int pos_id = mj_name2id(simulation_->model(), mjOBJ_SENSOR, sensor_data.position.name.c_str());
       const int quat_id = mj_name2id(simulation_->model(), mjOBJ_SENSOR, sensor_data.orientation.name.c_str());
@@ -2019,6 +2246,17 @@ void MujocoSystemInterface::register_sensors(const hardware_interface::HardwareI
       sensor_data.position.mj_sensor_index = simulation_->model()->sensor_adr[pos_id];
       sensor_data.orientation.mj_sensor_index = simulation_->model()->sensor_adr[quat_id];
 
+      // Noise magnitude sourced from the MJCF sensors' own `noise` attribute; see register_sensors() doc.
+      sensor_data.position_noise_stddev = simulation_->model()->sensor_noise[pos_id];
+      sensor_data.orientation_noise_stddev = simulation_->model()->sensor_noise[quat_id];
+      sensor_data.noise.distribution = get_noise_distribution(sensor);
+      sensor_data.update_rate.period =
+          get_sensor_update_period(sensor, get_mjcf_sensor_interval(simulation_->model(), { pos_id, quat_id }));
+
+      log_sensor_components_noise(get_logger(), sensor_data.noise.distribution,
+                                  { { sensor_data.position.name, sensor_data.position_noise_stddev },
+                                    { sensor_data.orientation.name, sensor_data.orientation_noise_stddev } });
+
       pose_sensor_data_.push_back(sensor_data);
     }
     else if (mujoco_type == MUJOCO_TYPE_MAGNETOMETER)
@@ -2038,6 +2276,15 @@ void MujocoSystemInterface::register_sensors(const hardware_interface::HardwareI
       }
 
       sensor_data.magnetic_field.mj_sensor_index = simulation_->model()->sensor_adr[magnetometer_id];
+
+      // Noise magnitude sourced from the MJCF sensor's own `noise` attribute; see register_sensors() doc.
+      sensor_data.magnetic_field_noise_stddev = simulation_->model()->sensor_noise[magnetometer_id];
+      sensor_data.noise.distribution = get_noise_distribution(sensor);
+      sensor_data.update_rate.period =
+          get_sensor_update_period(sensor, get_mjcf_sensor_interval(simulation_->model(), { magnetometer_id }));
+
+      log_sensor_components_noise(get_logger(), sensor_data.noise.distribution,
+                                  { { sensor_data.magnetic_field.name, sensor_data.magnetic_field_noise_stddev } });
 
       magnetometer_sensor_data_.push_back(sensor_data);
     }
@@ -2181,14 +2428,20 @@ void MujocoSystemInterface::reset_simulation_state(bool /*fill_initial_state*/)
 
     if (actuator.actuator_type != ActuatorType::PASSIVE)
     {
-      actuator.is_position_pid_control_enabled = actuator.has_pos_pid;
-      actuator.is_position_control_enabled = !actuator.has_pos_pid && actuator.actuator_type == ActuatorType::POSITION;
-      actuator.is_velocity_pid_control_enabled = !actuator.has_pos_pid && actuator.has_vel_pid;
-      actuator.is_velocity_control_enabled =
-          !actuator.has_pos_pid && !actuator.has_vel_pid && actuator.actuator_type == ActuatorType::VELOCITY;
-      actuator.is_effort_control_enabled =
-          !actuator.has_pos_pid && !actuator.has_vel_pid &&
-          (actuator.actuator_type == ActuatorType::MOTOR || actuator.actuator_type == ActuatorType::CUSTOM);
+      // PLUGIN actuators keep the mode selected from their declared command interface.
+      if (actuator.actuator_type != ActuatorType::PLUGIN)
+      {
+        actuator.is_position_pid_control_enabled = actuator.has_pos_pid;
+        actuator.is_position_control_enabled =
+            !actuator.has_pos_pid && actuator.actuator_type == ActuatorType::POSITION;
+        actuator.is_velocity_pid_control_enabled = !actuator.has_pos_pid && actuator.has_vel_pid;
+        actuator.is_velocity_control_enabled =
+            !actuator.has_pos_pid && !actuator.has_vel_pid && actuator.actuator_type == ActuatorType::VELOCITY;
+        actuator.is_effort_control_enabled =
+            !actuator.has_pos_pid && !actuator.has_vel_pid &&
+            (actuator.actuator_type == ActuatorType::MOTOR || actuator.actuator_type == ActuatorType::CUSTOM);
+      }
+
       // Set command to initial position to maintain position control at reset position
       actuator.position_interface.command_ = actuator.position_interface.state_;
       actuator.velocity_interface.command_ = 0.0;
@@ -2212,6 +2465,20 @@ void MujocoSystemInterface::reset_simulation_state(bool /*fill_initial_state*/)
     joint.velocity_interface.command_ = 0.0;
     joint.effort_interface.command_ = 0.0;
   }
+
+#if !ROS_DISTRO_HUMBLE
+  // Push the reset state_/command_ doubles into their handles; block on the command push since
+  // this runs off the physics thread and a missed update here would stick until the next write.
+  push_bindings_to_interfaces(state_bindings_, /*wait_for_lock=*/false);
+  push_bindings_to_interfaces(command_bindings_, /*wait_for_lock=*/true);
+#endif
+
+  // Notify plugins: they own runtime state that the world reset has invalidated.
+  // eq_active has already been restored to MJCF defaults.
+  for (auto& plugin : plugin_instances_)
+  {
+    plugin->on_reset(simulation_->data());
+  }
 }
 
 void MujocoSystemInterface::get_model(mjModel*& dest)
@@ -2232,6 +2499,27 @@ void MujocoSystemInterface::set_data(mjData* mj_data)
 rclcpp::Logger MujocoSystemInterface::get_logger() const
 {
   return logger_;
+}
+
+std::optional<std::string> MujocoSystemInterface::get_hardware_parameter(const std::string& key) const
+{
+  // ROS parameters on the simulator node take precedence over the URDF <hardware><param> tags.
+  if (mujoco_node_ && mujoco_node_->has_parameter(key))
+  {
+    return mujoco_node_->get_parameter(key).value_to_string();
+  }
+  const auto& params = get_hardware_info().hardware_parameters;
+  if (auto it = params.find(key); it != params.end())
+  {
+    return it->second;
+  }
+  return std::nullopt;
+}
+
+std::string MujocoSystemInterface::get_hardware_parameter_or(const std::string& key,
+                                                             const std::string& default_value) const
+{
+  return get_hardware_parameter(key).value_or(default_value);
 }
 
 rclcpp::Node::SharedPtr MujocoSystemInterface::get_node() const
@@ -2308,6 +2596,11 @@ void MujocoSystemInterface::load_mujoco_plugins()
     RCLCPP_ERROR(get_logger(), "Failed to create plugin loader: %s", ex.what());
   }
 
+  if (!plugin_instances_.empty())
+  {
+    mj_data_read_ = mj_makeData(simulation_->model());
+  }
+
   // Connect plugin pre-step callbacks directly to the physics simulation.
   simulation_->set_pre_step_callback([this](mjData* data) {
     for (auto& plugin : plugin_instances_)
@@ -2358,20 +2651,6 @@ bool MujocoSystemInterface::auto_register_plugin_if_needed(const std::string& pl
   return true;
 }
 
-inline std::optional<hardware_interface::ComponentInfo>
-get_sensor_from_info(const hardware_interface::HardwareInfo& hardware_info, const std::string& name)
-{
-  for (size_t sensor_index = 0; sensor_index < hardware_info.sensors.size(); sensor_index++)
-  {
-    const auto& sensor = hardware_info.sensors.at(sensor_index);
-    if (hardware_info.sensors.at(sensor_index).name == name)
-    {
-      return sensor;
-    }
-  }
-  return std::nullopt;
-}
-
 void MujocoSystemInterface::load_legacy_cameras(const std::vector<std::string>& plugins_ns)
 {
   // For now we are manually checking for cameras in the sim, then loading the CameraPlugin
@@ -2383,8 +2662,7 @@ void MujocoSystemInterface::load_legacy_cameras(const std::vector<std::string>& 
 
   // Users using an alternative plugin to the existing CameraPlugin can explicitly set this to avoid plugin
   // registration when they don't want it.
-  const bool auto_cameras =
-      hardware_interface::parse_bool(get_hardware_parameter_or(get_hardware_info(), "auto_register_cameras", "true"));
+  const bool auto_cameras = hardware_interface::parse_bool(get_hardware_parameter_or("auto_register_cameras", "true"));
   if (!auto_cameras)
   {
     return;
@@ -2392,8 +2670,7 @@ void MujocoSystemInterface::load_legacy_cameras(const std::vector<std::string>& 
 
   // Parse and inject legacy parameters into the node before we initialize
   const std::string prefix = "mujoco_plugins.mujoco_camera_plugin.";
-  const double camera_publish_rate =
-      std::stod(get_hardware_parameter_or(get_hardware_info(), "camera_publish_rate", "5.0"));
+  const double camera_publish_rate = std::stod(get_hardware_parameter_or("camera_publish_rate", "5.0"));
   if (!get_node()->has_parameter(prefix + "camera_publish_rate"))
   {
     get_node()->declare_parameter(prefix + "camera_publish_rate", camera_publish_rate);
@@ -2473,7 +2750,7 @@ void MujocoSystemInterface::load_legacy_lidar(const std::vector<std::string>& pl
 
   // Parse and inject legacy parameters into the node before we initialize
   const std::string prefix = "mujoco_plugins.rangefinder_lidar_plugin.";
-  const double publish_rate = std::stod(get_hardware_parameter_or(get_hardware_info(), "lidar_publish_rate", "5.0"));
+  const double publish_rate = std::stod(get_hardware_parameter_or("lidar_publish_rate", "5.0"));
   if (!get_node()->has_parameter(prefix + "publish_rate"))
   {
     get_node()->declare_parameter(prefix + "publish_rate", publish_rate);

@@ -2,6 +2,25 @@
 Changelog for package mujoco_ros2_control_demos
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.1.5 (2026-12-08)
+------------------
+
+0.1.4 (2026-10-29)
+------------------
+
+0.1.3 (2026-10-08)
+------------------
+* Add a way to replace collision meshes upon MJCF conversion (`#310 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/310>`_)
+* Contributors: Sai Kishor Kothakota
+
+0.1.2 (2026-09-07)
+------------------
+
+0.1.1 (2026-08-25)
+------------------
+* Fix the generate changelog of 0.1.0 (`#288 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/288>`_)
+* Contributors: Sai Kishor Kothakota
+
 0.1.0 (2026-08-18)
 ------------------
 * Add base twist plugin for commanding the mobile base (`#254 <https://github.com/ros-controls/mujoco_ros2_control/issues/254>`_)
@@ -9,23 +28,16 @@ Changelog for package mujoco_ros2_control_demos
 * Add missing dependencies (`#250 <https://github.com/ros-controls/mujoco_ros2_control/issues/250>`_)
 * MuJoCo free joints state publisher plugin (`#247 <https://github.com/ros-controls/mujoco_ros2_control/issues/247>`_)
 * Fix transmissions integration working with multiple actuators (`#241 <https://github.com/ros-controls/mujoco_ros2_control/issues/241>`_)
-  Co-authored-by: Daniel Costanzi <daniel.costanzi@pal-robotics.com>
 * Add service to set the free joint body state (`#233 <https://github.com/ros-controls/mujoco_ros2_control/issues/233>`_)
 * Add pose sensor test to launch tests (`#232 <https://github.com/ros-controls/mujoco_ros2_control/issues/232>`_)
-  Co-authored-by: Sebastian Castro <sebastian.a.castrofernandez@nasa.gov>
-  Co-authored-by: Sai Kishor Kothakota <sai.kishor@pal-robotics.com>
 * Fix state passed into pose sensors (`#231 <https://github.com/ros-controls/mujoco_ros2_control/issues/231>`_)
 * remove shebangs from launch files (`#227 <https://github.com/ros-controls/mujoco_ros2_control/issues/227>`_)
-  Co-authored-by: Erik Holum <erik.holum@nasa.gov>
 * Add support for pose sensors (`#220 <https://github.com/ros-controls/mujoco_ros2_control/issues/220>`_)
-  Co-authored-by: Sai Kishor Kothakota <sai.kishor@pal-robotics.com>
 * Support polling, streaming, and disabled cameras in camera plugin (`#217 <https://github.com/ros-controls/mujoco_ros2_control/issues/217>`_)
 * Refactor Rangefinder base Lidar as a Plugin (`#214 <https://github.com/ros-controls/mujoco_ros2_control/issues/214>`_)
 * Refactor RGB-D Cameras to a Plugin (`#211 <https://github.com/ros-controls/mujoco_ros2_control/issues/211>`_)
-  Co-authored-by: Erik Holum <erik.holum@nasa.gov>
-  Co-authored-by: Sai Kishor Kothakota <saisastra3@gmail.com>
 * Migrate documentation to rst format for control.ros.org (`#188 <https://github.com/ros-controls/mujoco_ros2_control/issues/188>`_)
-* Contributors: Christian Rauch, Erik Holum, Sai Kishor Kothakota, Sebastian Castro, msavchen-nasa
+* Contributors: Christian Rauch, Daniel Costanzi, Erik Holum, Sai Kishor Kothakota, Sebastian Castro, msavchen-nasa
 
 0.0.3 (2026-05-01)
 ------------------

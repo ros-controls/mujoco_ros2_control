@@ -19,7 +19,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -50,6 +53,28 @@
 
 namespace mujoco_ros2_control
 {
+
+namespace
+{
+
+constexpr double kIdleSleepFraction = 0.2;
+
+}  // namespace
+
+/**
+ * @brief Idle sleep used by the physics loop between iterations when not busy-waiting.
+ *
+ * Scales with the model timestep so small timesteps aren't starved by a fixed sleep:
+ * kIdleSleepFraction (20%) of @p timestep, capped at 1 ms.
+ *
+ * @param timestep MuJoCo model timestep (mjModel::opt.timestep) in seconds.
+ * @return Sleep duration in microseconds.
+ */
+inline std::chrono::microseconds physics_loop_sleep_duration(double timestep)
+{
+  return std::min(std::chrono::microseconds(1000),
+                  std::chrono::microseconds(static_cast<int64_t>(std::llround(timestep * kIdleSleepFraction * 1e6))));
+}
 
 /**
  * @brief ROS 2-based container for the mujoco Simulate application.
@@ -459,6 +484,14 @@ private:
    */
   void apply_joint_state_overrides(const sensor_msgs::msg::JointState& joint_state);
 
+  /**
+   * Zero pending_steps_, mark any in-flight step as aborted, and wake a blocked step_simulation_callback.
+   * Safe to call when nothing is pending. Takes steps_cv_mutex_, so it must not be called while holding it.
+   * @param diverged true to report the abort as a divergence (step_diverged_), false as an interruption
+   *                 (steps_interrupted_).
+   */
+  void abort_pending_steps(bool diverged);
+
   // Service callbacks
   void reset_world_callback(const std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Request> request,
                             std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Response> response);
@@ -554,6 +587,8 @@ private:
   // Threads for rendering physics and the UI simulation
   std::thread physics_thread_;
   std::thread ui_thread_;
+  // Distinguishes a programmatic RenderLoop wakeup from the user closing its window.
+  std::atomic<bool> explicit_shutdown_requested_{ false };
 
   // Primary clock publisher for the world
   std::shared_ptr<rclcpp::Publisher<rosgraph_msgs::msg::Clock>> clock_publisher_;
@@ -584,6 +619,8 @@ private:
 
   // Pending steps to execute while paused, and synchronization for blocking callers
   std::atomic<uint32_t> pending_steps_{ 0 };
+  // This will be set on an abort and cleared before each paused step
+  std::atomic<bool> step_aborted_{ false };
   std::atomic<bool> step_diverged_{ false };
   std::atomic<bool> steps_interrupted_{ false };
   std::atomic<bool> keyboard_step_requested_{ false };

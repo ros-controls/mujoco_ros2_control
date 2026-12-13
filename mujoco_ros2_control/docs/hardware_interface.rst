@@ -52,6 +52,67 @@ Specify it in your URDF and point to a valid MJCF on launch:
      </hardware>
    ...
 
+Overriding parameters with ROS parameters
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The following ``<hardware><param>`` entries can also be set as a ROS parameter of the same name on the simulator node,
+``mujoco_ros2_control_node``.
+A ROS parameter takes precedence over the URDF value, so the URDF does not need to change per run.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 15 50
+
+   * - Parameter
+     - Type
+     - Default when unset
+   * - ``mujoco_model``
+     - string
+     - none (``mujoco_model_topic`` is used instead)
+   * - ``mujoco_model_topic``
+     - string
+     - ``/mujoco_robot_description``
+   * - ``headless``
+     - bool
+     - ``false``
+   * - ``sim_speed_factor``
+     - double
+     - ``-1`` (use the rate requested from the App window)
+   * - ``initial_keyframe``
+     - string
+     - empty (no keyframe)
+   * - ``override_start_position_file``
+     - string
+     - empty (not used)
+   * - ``odom_free_joint_name``
+     - string
+     - ``floating_base_joint``
+   * - ``odom_topic``
+     - string
+     - ``/simulator/floating_base_state``
+
+Either put it in the parameters file passed to ``ros2_control_node``:
+
+.. code-block:: yaml
+
+   mujoco_ros2_control_node:
+     ros__parameters:
+       headless: true
+       sim_speed_factor: 2.0
+
+or pass it on the command line:
+
+.. code-block:: bash
+
+   ros2 run mujoco_ros2_control ros2_control_node --ros-args -p headless:=true -p sim_speed_factor:=2.0
+
+.. note::
+
+   Only the parameters in the table above can be overridden. ``pids_config_file`` is read from the URDF only, because it
+   is used to create the node that holds the ROS parameters. Per-joint, per-sensor and per-actuator ``<param>`` entries
+   (for example ``mujoco_type`` or ``mujoco_sensor_name``) are URDF-only.
+   ROS parameters are read once while the hardware is initialised, so they cannot be changed at runtime.
+
 Due to compatibility requirements, a slightly modified ``ros2_control`` node is required.
 It is the same executable and accepts the same parameters as the upstream node:
 
@@ -77,6 +138,8 @@ Joints
 ------
 
 Joints in the ``ros2_control`` interface are mapped to actuators defined in the MJCF, either directly or as transmission interfaces.
+If a joint is listed in a ``<transmission>`` and also has an MJCF actuator driving a joint of the same name, the transmission is applied to both commands and states.
+For example, a ``SimpleTransmission`` with ``mechanical_reduction`` 2.0 drives the actuator to twice the joint command and reports half the actuator position as the joint state.
 The system supports different joint control modes based on the actuator type and available command interfaces.
 
 MuJoCo's PD-level ``ctrl`` input is used for direct position, velocity, or effort control.
@@ -145,6 +208,36 @@ integrated-velocity dynamics.
 
    The ``torque`` and ``force`` command/state interfaces are semantically equivalent to ``effort`` and map to the same underlying data in the sim.
 
+.. _plugin_actuators:
+
+Plugin Actuators
+~~~~~~~~~~~~~~~~
+
+Actuators driven by a `MuJoCo actuator plugin <https://mujoco.readthedocs.io/en/stable/programming/extension.html>`_ are detected automatically.
+In these instances, the plugin owns the control loop, so the hardware interface does not apply its own PIDs or infer a control mode from the actuator's gain and bias parameters.
+Instead, whichever command interface is declared in the ``ros2_control`` joint is written directly to the actuator's ``ctrl`` input.
+It is entirely up to the plugin to know what to do with the control input.
+
+For instance,
+
+.. code-block:: xml
+
+   <actuator>
+     <plugin joint="joint1" name="joint1" plugin="mujoco.pid" instance="joint1_pid" actdim="2"/>
+   </actuator>
+
+.. code-block:: xml
+
+   <joint name="joint1">
+     <command_interface name="position"/>
+     <state_interface name="position"/>
+     <state_interface name="velocity"/>
+   </joint>
+
+Note that a MuJoCo actuator has a single ``ctrl`` input, and there is no mechanism to inform a plugin that a command mode has changed.
+For this reason a joint driven by a plugin actuator must declare exactly one command interface; declaring more fails initialization with an error.
+Users should understand the limitations and handle their own plugin implementations accordingly.
+
 Grippers and Mimic Joints
 --------------------------
 
@@ -182,13 +275,15 @@ MuJoCo does not model complete FTS and IMUs natively, so we combine supported MJ
 Force-Torque Sensors
 ~~~~~~~~~~~~~~~~~~~~
 
-Model ``force`` and ``torque`` sensors separately in the MJCF, suffixed with ``_force`` and ``_torque``:
+Model ``force`` and ``torque`` sensors separately in the MJCF, suffixed with ``_force`` and ``_torque``.
+Each optionally takes a ``noise`` attribute (standard deviation, in N / N*m) to add zero-mean Gaussian noise
+to its readings, see :ref:`Sensor Noise <sensor_noise>` below:
 
 .. code-block:: xml
 
    <sensor>
-     <force name="fts_sensor_force" site="ft_frame"/>
-     <torque name="fts_sensor_torque" site="ft_frame"/>
+     <force name="fts_sensor_force" site="ft_frame" noise="0.0"/>
+     <torque name="fts_sensor_torque" site="ft_frame" noise="0.0"/>
    </sensor>
 
 Map them to a single ``ros2_control`` sensor:
@@ -213,14 +308,16 @@ Map them to a single ``ros2_control`` sensor:
 IMU
 ~~~
 
-Simulate a ``framequat``, ``gyro``, and ``accelerometer`` as a single IMU:
+Simulate a ``framequat``, ``gyro``, and ``accelerometer`` as a single IMU. Each optionally takes a ``noise``
+attribute (standard deviation) to add zero-mean Gaussian noise to its readings, see
+:ref:`Sensor Noise <sensor_noise>` below:
 
 .. code-block:: xml
 
    <sensor>
-     <framequat name="imu_sensor_quat" objtype="site" objname="imu_sensor"/>
-     <gyro name="imu_sensor_gyro" site="imu_sensor"/>
-     <accelerometer name="imu_sensor_accel" site="imu_sensor"/>
+     <framequat name="imu_sensor_quat" objtype="site" objname="imu_sensor" noise="0.0"/>
+     <gyro name="imu_sensor_gyro" site="imu_sensor" noise="0.0"/>
+     <accelerometer name="imu_sensor_accel" site="imu_sensor" noise="0.0"/>
    </sensor>
 
 Map to the corresponding ``ros2_control`` sensor:
@@ -252,12 +349,13 @@ These sensor state interfaces work out of the box with the standard ROS 2 broadc
 Magnetometer
 ~~~~~~~~~~~~
 
-Model a MuJoCo ``magnetometer`` sensor in the MJCF:
+Model a MuJoCo ``magnetometer`` sensor in the MJCF. It optionally takes a ``noise`` attribute (standard
+deviation) to add zero-mean Gaussian noise to its readings, see :ref:`Sensor Noise <sensor_noise>` below:
 
 .. code-block:: xml
 
    <sensor>
-     <magnetometer name="magnetometer_sensor" site="imu_sensor"/>
+     <magnetometer name="magnetometer_sensor" site="imu_sensor" noise="0.0"/>
    </sensor>
 
 Map it to the corresponding ``ros2_control`` sensor:
@@ -272,6 +370,104 @@ Map it to the corresponding ``ros2_control`` sensor:
      <state_interface name="magnetic_field.y"/>
      <state_interface name="magnetic_field.z"/>
    </sensor>
+
+.. _sensor_noise:
+
+Sensor Noise
+~~~~~~~~~~~~
+
+Every MJCF sensor element used above (``force``, ``torque``, ``framequat``, ``gyro``, ``accelerometer``,
+``framepos``, ``magnetometer``) accepts MuJoCo's native ``noise`` attribute: the standard deviation, in the
+sensor's native units, of the noise added to its reading. It defaults to ``0`` (no noise). Noise magnitude is
+entirely driven by the MJCF, e.g.:
+
+.. code-block:: xml
+
+   <sensor>
+     <force name="fts_sensor_force" site="ft_frame" noise="0.5"/>
+     <torque name="fts_sensor_torque" site="ft_frame" noise="0.05"/>
+   </sensor>
+
+.. note::
+
+   MuJoCo compiles ``noise`` into ``mjModel::sensor_noise`` but does not apply it itself (``mj_step`` leaves
+   ``sensordata`` noise-free) — it's normally left for tools like the ``simulate`` GUI to apply for display.
+   This hardware interface applies it on every ``read()``, using its own RNG per ``ros2_control`` sensor
+   (seeded from ``std::random_device``, so the noise sequence differs between runs; there is no seed
+   parameter).
+
+MJCF has no concept of noise *shape* though — ``noise`` only ever means "standard deviation of zero-mean
+noise". Choose the shape with the ``ros2_control`` ``noise_distribution`` parameter, applying to every field
+of that sensor:
+
+.. code-block:: xml
+
+   <sensor name="fts_sensor">
+     <param name="mujoco_type">fts</param>
+     <param name="mujoco_sensor_name">fts_sensor</param>
+     <!-- "gaussian" (default) or "uniform" -->
+     <param name="noise_distribution">gaussian</param>
+     ...
+   </sensor>
+
+``uniform`` draws from ``[-stddev*sqrt(3), stddev*sqrt(3)]``, so its actual standard deviation still matches
+the configured MJCF ``noise`` value — switching distributions doesn't change the noise magnitude, only its
+shape (bounded vs. unbounded tails).
+
+For an IMU, the configured ``noise`` values are also surfaced as the diagonal of that field's (previously
+always-zero) covariance state interfaces (e.g. ``orientation_covariance.0``), for controllers that consume a
+covariance estimate.
+
+Sensor update rate
+~~~~~~~~~~~~~~~~~~
+
+By default every sensor (FTS, IMU, pose, magnetometer) is refreshed on every ``read()``, i.e. at the
+controller manager rate. Set the ``ros2_control`` ``update_rate`` parameter (Hz) to emulate a slower sensor:
+the state interfaces are then only refreshed once per ``1/update_rate`` seconds of simulation time, and hold
+their last value (noise included) in between.
+
+This exists because real sensors are often limited by their own sampling rate or communication bandwidth
+(e.g. an IMU or force/torque sensor streaming over a slow bus). When the control loop runs faster than such
+a sensor, the controller keeps seeing the same reading for several cycles. Setting ``update_rate`` to the
+real sensor's rate reproduces this in simulation, so controllers are tested against stale data as they would
+be on hardware.
+
+.. code-block:: xml
+
+   <sensor name="imu_sensor">
+     <param name="mujoco_type">imu</param>
+     <!-- Refreshed at 20 Hz: with a 200 Hz controller manager the value changes every 10 cycles -->
+     <param name="update_rate">20</param>
+     ...
+   </sensor>
+
+Rates that don't divide the controller manager rate keep their average frequency (e.g. 30 Hz at 200 Hz
+alternates between 6 and 7 cycle holds). A missing, non-numeric or non-positive ``update_rate`` falls back to
+the MJCF sensor's ``interval`` (see below), or to refreshing on every ``read()`` if that is unset too; invalid
+values also log a warning.
+
+**Relation to the MJCF** ``interval`` **attribute.** MuJoCo >= 3.12 lets an MJCF sensor declare its own
+sampling period (``interval``, in seconds). When a ``ros2_control`` sensor has no ``update_rate``, the largest
+``interval`` among its underlying MJCF sensors (e.g. an IMU's ``_quat``/``_gyro``/``_accel``) is used as its
+refresh period, so the rate can be configured in either place:
+
+.. code-block:: xml
+
+   <!-- MJCF: refreshed every 0.05 s (20 Hz) without any ros2_control parameter -->
+   <magnetometer name="magnetometer" site="imu_site" noise="0.01" interval="0.05"/>
+
+An explicit ``update_rate`` takes precedence over ``interval``. ``update_rate`` is still needed on top of what
+MuJoCo does with ``interval`` alone because:
+
+- MuJoCo only holds a sensor's value between intervals if it also has a history buffer (``nsample`` > 0);
+  ``interval`` on its own is silently ignored and the value changes on every step.
+- MuJoCo never applies ``noise`` itself; this interface adds it on ``read()``. Only the ``update_rate`` gate
+  holds the noisy value too, otherwise fresh noise would be drawn every control cycle.
+
+What ``interval`` adds is skipping the sensor's computation between samples, and a value that is held
+consistently for every consumer of ``mjData::sensordata`` (plugins, the simulate UI), not only for the
+``ros2_control`` state interfaces. If ``nsample`` is set as well, MuJoCo samples on its own schedule, which
+may be out of phase with this interface's, adding up to one period of extra latency.
 
 .. warning::
 

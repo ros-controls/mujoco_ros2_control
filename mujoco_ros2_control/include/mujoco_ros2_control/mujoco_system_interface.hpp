@@ -20,6 +20,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -99,8 +100,15 @@ public:
 #else
   on_init(const hardware_interface::HardwareComponentInterfaceParams& params) override;
 #endif
+// Jazzy+ handles own their value instead of aliasing a double*, so we build our own handles
+// and export them via on_export_*(); read()/write() sync those handles against the doubles below.
+#if ROS_DISTRO_HUMBLE
   std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
+#else
+  std::vector<hardware_interface::StateInterface::ConstSharedPtr> on_export_state_interfaces() override;
+  std::vector<hardware_interface::CommandInterface::SharedPtr> on_export_command_interfaces() override;
+#endif
 
   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous_state) override;
@@ -162,6 +170,47 @@ protected:
   rclcpp::Logger get_logger() const;
 
 private:
+  /// One exported interface: the double it mirrors, and where it comes from.
+  struct InterfaceBinding
+  {
+    std::string prefix;          ///< joint or sensor name
+    std::string interface_name;  ///< exported interface name, e.g. hardware_interface::HW_IF_POSITION
+    double* value;               ///< storage inside urdf_joint_data_ / *_sensor_data_
+  };
+
+  /// Enumerates every state interface to export, in export order.
+  std::vector<InterfaceBinding> collect_state_interface_bindings();
+
+  /// Enumerates every command interface to export, in export order.
+  std::vector<InterfaceBinding> collect_command_interface_bindings();
+
+#if !ROS_DISTRO_HUMBLE
+  /// A live handle paired with the double it mirrors; built once in on_init and kept alive here.
+  template <typename InterfaceT>
+  struct HandleBinding
+  {
+    typename InterfaceT::SharedPtr handle;
+    double* value;
+  };
+
+  std::vector<HandleBinding<hardware_interface::StateInterface>> state_bindings_;
+  std::vector<HandleBinding<hardware_interface::CommandInterface>> command_bindings_;
+
+  /// Builds one HandleBinding per InterfaceBinding, seeding each handle from the current double.
+  template <typename InterfaceT>
+  static std::vector<HandleBinding<InterfaceT>> build_bindings(const std::vector<InterfaceBinding>& bindings);
+
+  /// Builds state_bindings_/command_bindings_ from collect_*_interface_bindings().
+  void build_interface_handles();
+
+  /// Pushes the mirrored doubles into their exported handles; wait_for_lock controls blocking.
+  template <typename InterfaceT>
+  static void push_bindings_to_interfaces(const std::vector<HandleBinding<InterfaceT>>& bindings, bool wait_for_lock);
+
+  /// Pulls commands from the exported CommandInterface handles into their mirrored doubles.
+  void pull_commands_from_interfaces();
+#endif
+
   /**
    * @brief Loads actuator information from MuJoCo model into the SystemInterface.
    *
@@ -239,6 +288,17 @@ private:
    *    <state_interface name="linear_acceleration.y"/>
    *    <state_interface name="linear_acceleration.z"/>
    *  </sensor>
+   *
+   * Each underlying MJCF sensor element (`force`, `torque`, `framequat`, `gyro`, `accelerometer`, `framepos`,
+   * `magnetometer`) may set its own `noise` attribute (standard deviation, in the sensor's native units).
+   * MuJoCo compiles this into `mjModel::sensor_noise` but does not apply it itself, so `read()` adds it on
+   * every cycle, using an RNG seeded from `std::random_device` (so noise differs between runs). Setting
+   * `noise="0"` (the MJCF default) keeps a sensor noise-free.
+   *
+   * The noise *magnitude* thus comes entirely from the MJCF; MJCF has no concept of distribution shape
+   * though, so a ros2_control `<param name="noise_distribution">` ("gaussian" (default) or "uniform"),
+   * applying to every field of that sensor, selects it. Uniform noise is drawn from
+   * `[-stddev*sqrt(3), stddev*sqrt(3)]`, so its actual standard deviation still matches the MJCF value.
    */
   void register_sensors(const hardware_interface::HardwareInfo& info);
 
@@ -272,6 +332,18 @@ private:
    * \return node of the MuJoCoSystemInterface.
    */
   rclcpp::Node::SharedPtr get_node() const;
+
+  /**
+   * @brief Look up a simulator parameter.
+   *
+   * A ROS parameter named @p key on the simulator node (set via --ros-args, a params file, ...) wins over the
+   * `<param>` of the same name in the URDF `<hardware>` tag. Before the node exists only the URDF is consulted.
+   * @return the value as a string (non-string ROS parameters are stringified), or std::nullopt if unset.
+   */
+  std::optional<std::string> get_hardware_parameter(const std::string& key) const;
+
+  /// Same as get_hardware_parameter() but returns @p default_value when the parameter is unset.
+  std::string get_hardware_parameter_or(const std::string& key, const std::string& default_value) const;
 
   /// Load plugins based on ROS parameters.
   /**
@@ -332,6 +404,8 @@ private:
   // Handed to plugins during `write` and used to stage control inputs.
   // Its full-data refresh is skipped when no plugins are loaded.
   mjData* mj_data_control_{ nullptr };
+  // Scratch data handed to the plugins' update_read() in read(), only allocated with plugins.
+  mjData* mj_data_read_{ nullptr };
 
   // Per-step robot state snapshot used by `read` and `write`.
   MujocoSimulation::ControlState control_state_;
