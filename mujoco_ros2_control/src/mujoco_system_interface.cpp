@@ -2491,6 +2491,11 @@ void MujocoSystemInterface::get_data(mjData*& dest)
   simulation_->copy_physics_data(dest);
 }
 
+mjvCamera MujocoSystemInterface::get_camera() const
+{
+  return simulation_->camera();
+}
+
 void MujocoSystemInterface::set_data(mjData* mj_data)
 {
   simulation_->overwrite_physics_data(mj_data);
