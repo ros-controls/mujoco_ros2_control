@@ -84,6 +84,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``override_start_position_file``
      - string
      - empty (not used)
+   * - ``camera_tracked_body``
+     - string
+     - empty (default free camera)
    * - ``odom_free_joint_name``
      - string
      - ``floating_base_joint``
