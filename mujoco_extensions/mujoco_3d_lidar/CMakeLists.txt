@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.22)
 project(mujoco_3d_lidar)
 
 find_package(ament_cmake QUIET)
+# Optional, like ament_cmake, so the plugin can still be built outside a ROS workspace.
+find_package(ros2_control_cmake QUIET)
+if(ros2_control_cmake_FOUND)
+  set_compiler_options()
+  export_windows_symbols()
+endif()
 find_package(mujoco_vendor REQUIRED)
 
 add_library(mujoco_3d_lidar SHARED
