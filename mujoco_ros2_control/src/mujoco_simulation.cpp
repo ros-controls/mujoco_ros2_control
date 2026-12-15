@@ -1727,7 +1727,7 @@ void MujocoSimulation::physics_loop()
               step_count_.fetch_add(1);
               {
                 // Ensure we can never decrement past 0, which can happen if an abort zeros out the count
-                const std::lock_guard<std::mutex> lock(steps_cv_mutex_);
+                const std::lock_guard<std::mutex> steps_lock(steps_cv_mutex_);
                 // A step aborted mid-flight must not decrement a newer request's count
                 if (!step_aborted_.load() && pending_steps_.load() > 0 && pending_steps_.fetch_sub(1) == 1)
                 {
