@@ -159,6 +159,14 @@ public:
   void get_data(mjData*& dest);
 
   /**
+   * @brief Returns a copy of the viewer camera.
+   *
+   * Reflects the camera set up from `camera_tracked_body` on startup, and the live view state when a GUI is running.
+   * @return The current viewer camera.
+   */
+  mjvCamera get_camera() const;
+
+  /**
    * @brief Sets the MuJoCo data to the provided value.
    *
    * This method locks the simulation mutex to ensure thread safety.
