@@ -435,7 +435,7 @@ private:
 
   std::string initial_keyframe_ = "";
 
-  bool pid_derivative_on_measurement_{ false };
+  bool position_pid_derivative_on_measurement_{ false };
 };
 
 }  // namespace mujoco_ros2_control
