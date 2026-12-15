@@ -442,6 +442,8 @@ private:
   bool override_urdf_joint_positions_{ false };
 
   std::string initial_keyframe_ = "";
+
+  bool position_pid_derivative_on_measurement_{ false };
 };
 
 }  // namespace mujoco_ros2_control

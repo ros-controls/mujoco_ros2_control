@@ -85,6 +85,25 @@ inline NoiseDistribution get_noise_distribution(const hardware_interface::Compon
 }
 
 /**
+ * @brief Parses the top-level `position_pid_type` hardware parameter. A value that is not "derivative_on_error"
+ * or "derivative_on_measurement" logs a warning and is treated as "derivative_on_error".
+ * @param value The `position_pid_type` string, resolved via get_hardware_parameter_or()
+ * @return true if the parameter is "derivative_on_measurement", false otherwise.
+ */
+inline bool parse_position_pid_derivative_on_measurement(const std::string& value)
+{
+  if (value != "derivative_on_error" && value != "derivative_on_measurement")
+  {
+    RCLCPP_WARN(
+        rclcpp::get_logger("mujoco_ros2_control"),
+        "Only position_pid_type values of 'derivative_on_error' or 'derivative_on_measurement' are allowed, but you "
+        "selected '%s'. Defaulting to 'derivative_on_error'.",
+        value.c_str());
+  }
+  return value == "derivative_on_measurement";
+}
+
+/**
  * @brief Reads the sensor's `update_rate` parameter (Hz) and returns the matching refresh period in seconds.
  * @param sensor The ros2_control sensor whose `update_rate` parameter is read.
  * @param default_period Period (s) returned when `update_rate` is absent, or non-numeric/non-positive (which

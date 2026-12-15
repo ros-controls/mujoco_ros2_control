@@ -45,6 +45,12 @@ Specify it in your URDF and point to a valid MJCF on launch:
             camera starts in tracking mode instead of the default free camera. -->
        <param name="camera_tracked_body">base_link</param>
 
+       <!-- Optional: how position PID controllers (from pids_config_file) compute their derivative term.
+            "derivative_on_error" (default) lets the PID controller differentiate the position error itself
+            from successive samples; "derivative_on_measurement" instead feeds it the negated feedback velocity
+            directly. Velocity PID is unaffected either way. -->
+       <param name="position_pid_type">derivative_on_error</param>
+
        <!-- Optional: name of a MuJoCo free joint whose odometry is published as a
             nav_msgs/Odometry message. -->
        <param name="odom_free_joint_name">floating_base_joint</param>
@@ -75,6 +81,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``headless``
      - bool
      - ``false``
+   * - ``position_pid_type``
+     - string
+     - ``derivative_on_error``
    * - ``sim_speed_factor``
      - double
      - ``-1`` (use the rate requested from the App window)
