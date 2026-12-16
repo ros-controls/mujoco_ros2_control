@@ -228,6 +228,14 @@ private:
   bool register_mujoco_actuators();
 
   /**
+   * @brief Reads this joint's noise stddev/distribution params into `actuator_data` for read() to use.
+   *
+   * Noise only perturbs the exported HW_IF_POSITION/VELOCITY/EFFORT states, never MuJoCo's own qpos/qvel/
+   * qfrc_actuator. Missing/invalid params leave the corresponding stddev at 0.
+   */
+  void configure_actuator_noise(MuJoCoActuatorData& actuator_data) const;
+
+  /**
    * @brief Loads actuator information into the HW interface.
    *
    * Will pull joint/actuator information from the provided HardwareInfo, and map it to the appropriate

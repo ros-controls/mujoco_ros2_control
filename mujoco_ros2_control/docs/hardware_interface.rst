@@ -220,6 +220,43 @@ integrated-velocity dynamics.
 
    The ``torque`` and ``force`` command/state interfaces are semantically equivalent to ``effort`` and map to the same underlying data in the sim.
 
+.. _joint_state_noise:
+
+Joint State Noise
+~~~~~~~~~~~~~~~~~
+
+The MJCF standard has no attribute for joint-level noise, so each exported state interface takes its
+standard deviation directly as a ``ros2_control`` joint parameter: ``position_noise_stddev``, ``velocity_noise_stddev``,
+and ``effort_noise_stddev``. Each defaults to ``0`` (disabled) and is independent — set only the ones you need:
+
+.. code-block:: xml
+
+   <joint name="joint1">
+     <command_interface name="position"/>
+     <state_interface name="position"/>
+     <state_interface name="velocity"/>
+     <state_interface name="effort"/>
+     <param name="position_noise_stddev">0.001</param>
+     <param name="velocity_noise_stddev">0.01</param>
+     <param name="effort_noise_stddev">0.5</param>
+     <!-- "gaussian" (default) or "uniform", shared by all three fields above -->
+     <param name="noise_distribution">gaussian</param>
+   </joint>
+
+As with :ref:`sensor noise <sensor_noise>`, noise is applied on every ``read()`` using its own RNG per
+``ros2_control`` joint (seeded from ``std::random_device``; there is no seed parameter), and
+``noise_distribution`` chooses the shape (``uniform`` draws from ``[-stddev*sqrt(3), stddev*sqrt(3)]``, so its
+true standard deviation still matches the configured value). It only perturbs the exported
+``HW_IF_POSITION``/``HW_IF_VELOCITY``/``HW_IF_EFFORT`` state read by controllers and broadcasters — MuJoCo's own
+``qpos``/``qvel``/``qfrc_actuator`` are never written to directly.
+
+.. note::
+
+   ``position_noise_stddev`` and ``velocity_noise_stddev`` affect the built-in mujoco_ros2_control position/velocity
+   PIDs if they are used - the noisy values get fed into those controllers, so the resulting control value is affected
+   in that case. ``effort_noise_stddev`` does not affect anything about the mujoco side of the simulation directly, but
+   shows up on ros2_control state interfaces.
+
 .. _plugin_actuators:
 
 Plugin Actuators
