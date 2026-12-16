@@ -28,6 +28,7 @@ import time
 import unittest
 
 from ament_index_python.packages import get_package_share_directory
+from controller_manager.controller_manager_services import switch_controllers
 from controller_manager.test_utils import check_controllers_running, check_node_running
 from controller_manager_msgs.srv import SwitchController
 from launch import LaunchDescription
@@ -77,7 +78,6 @@ class TestReadOnlyTransmissionActuator(unittest.TestCase):
         self._latest_actuator_js = None
         self.node.create_subscription(JointState, "/joint_states", self._joint_state_cb, 10)
         self.node.create_subscription(JointState, "/mujoco_actuators_states", self._actuator_state_cb, 10)
-        self.switch_client = self.node.create_client(SwitchController, "/controller_manager/switch_controller")
 
     def tearDown(self):
         self.node.destroy_node()
@@ -102,14 +102,10 @@ class TestReadOnlyTransmissionActuator(unittest.TestCase):
         return getattr(msg, field)[msg.name.index(joint_name)]
 
     def activate(self, controller):
-        self.assertTrue(self.switch_client.wait_for_service(timeout_sec=10.0), "switch_controller not available")
-        request = SwitchController.Request()
-        request.activate_controllers = [controller]
-        request.strictness = SwitchController.Request.STRICT
-        future = self.switch_client.call_async(request)
-        rclpy.spin_until_future_complete(self.node, future, timeout_sec=10.0)
-        self.assertIsNotNone(future.result(), f"No answer when activating '{controller}'")
-        self.assertTrue(future.result().ok, f"Could not activate '{controller}'")
+        result = switch_controllers(
+            self.node, "/controller_manager", [], [controller], SwitchController.Request.STRICT, False, 5.0
+        )
+        self.assertTrue(result.ok, f"Could not activate '{controller}'")
 
     def test_node_start(self):
         check_node_running(self.node, "robot_state_publisher")
