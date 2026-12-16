@@ -126,8 +126,10 @@ struct InterfaceData
  * @param is_effort_control_enabled Boolean flag indicating if effort control is enabled.
  * @param has_pos_pid Boolean flag indicating if a position PID controller is configured.
  * @param has_vel_pid Boolean flag indicating if a velocity PID controller is configured.
- * @param velocity_noise_stddev Standard deviation of zero-mean noise added to the velocity on the ROS side.
- * @param velocity_noise Shape and RNG used to sample velocity_noise_stddev.
+ * @param position_noise_stddev Standard deviation of zero-mean noise added to the exported position state.
+ * @param velocity_noise_stddev Standard deviation of zero-mean noise added to the exported velocity state.
+ * @param effort_noise_stddev Standard deviation of zero-mean noise added to the exported effort state.
+ * @param noise Shape and RNG shared by all three noise fields above.
  */
 struct MuJoCoActuatorData
 {
@@ -143,8 +145,10 @@ struct MuJoCoActuatorData
   int mj_vel_adr = -1;
   int mj_actuator_id = -1;
 
+  double position_noise_stddev = 0.0;
   double velocity_noise_stddev = 0.0;
-  NoiseState velocity_noise;
+  double effort_noise_stddev = 0.0;
+  NoiseState noise;
 
   // Booleans record whether or not we should be writing commands to these interfaces
   // based on if they have been claimed.

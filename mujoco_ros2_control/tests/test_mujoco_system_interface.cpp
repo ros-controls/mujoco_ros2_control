@@ -106,6 +106,22 @@ constexpr const char* kPluginActuatorTestModel = R"(<?xml version="1.0"?>
 </mujoco>
 )";
 
+// A joint with no gravity, no actuator and no initial velocity, so it stays exactly at rest. Used to test
+// actuator state noise without the confound of the physics thread moving qpos/qvel/qfrc_actuator between
+// when a sample is read and when this test's ground truth is captured.
+constexpr const char* kStaticJointTestModel = R"(<?xml version="1.0"?>
+<mujoco model="static_joint_system_interface">
+  <option timestep="0.002" gravity="0 0 0"/>
+
+  <worldbody>
+    <body name="link" pos="0 0 1">
+      <joint name="static_hinge" type="hinge" axis="0 1 0"/>
+      <geom type="capsule" size="0.02" fromto="0 0 0 0.3 0 0" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+)";
+
 // Registers a no-op actuator plugin with MuJoCo so models can reference it.
 //
 // Safe to call from every test: the registration happens once per process (the function-local static), because
@@ -133,6 +149,7 @@ void register_test_actuator_plugin()
 const std::string kTestModelPath = "/tmp/test_mujoco_system_interface_model.xml";
 const std::string kIntVelocityTestModelPath = "/tmp/test_mujoco_system_interface_intvelocity_model.xml";
 const std::string kPluginActuatorTestModelPath = "/tmp/test_mujoco_system_interface_plugin_actuator_model.xml";
+const std::string kStaticJointTestModelPath = "/tmp/test_mujoco_system_interface_static_joint_model.xml";
 void write_test_model()
 {
   std::ofstream file(kTestModelPath);
@@ -151,6 +168,13 @@ void write_intvelocity_test_model()
 {
   std::ofstream file(kIntVelocityTestModelPath);
   file << kIntVelocityTestModel;
+  file.close();
+}
+
+void write_static_joint_test_model()
+{
+  std::ofstream file(kStaticJointTestModelPath);
+  file << kStaticJointTestModel;
   file.close();
 }
 
@@ -247,6 +271,10 @@ protected:
     if (std::filesystem::exists(kPluginActuatorTestModelPath))
     {
       std::filesystem::remove(kPluginActuatorTestModelPath);
+    }
+    if (std::filesystem::exists(kStaticJointTestModelPath))
+    {
+      std::filesystem::remove(kStaticJointTestModelPath);
     }
   }
 
@@ -529,6 +557,84 @@ TEST_F(MujocoSystemInterfaceTest, JointStateInterfacesReflectSimulationAfterRead
   const double tol = 1e-9;
   EXPECT_NEAR(position, data->qpos[model->jnt_qposadr[joint_id]], tol);
   EXPECT_NEAR(velocity, data->qvel[model->jnt_dofadr[joint_id]], tol);
+
+  mj_deleteData(data);
+  mj_deleteModel(model);
+}
+
+TEST_F(MujocoSystemInterfaceTest, JointPositionVelocityEffortNoiseMatchesConfiguredStdDev)
+{
+  // Exercises configure_actuator_noise()/add_sensor_noise() end-to-end for all three state interfaces of a
+  // single (passive) joint. Uses kStaticJointTestModel (no gravity, no actuator) so the ground truth
+  // qpos/qvel/qfrc_actuator never change; otherwise, since the physics thread keeps stepping concurrently
+  // with this test's sampling loop, a moving joint's "ground truth" read after each read() call would itself
+  // drift from what read() captured, contaminating the noise statistics below.
+  write_static_joint_test_model();
+  constexpr double kPositionStdDev = 0.01;
+  constexpr double kVelocityStdDev = 0.02;
+  constexpr double kEffortStdDev = 0.5;
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["mujoco_model"] = kStaticJointTestModelPath;
+
+  hardware_interface::ComponentInfo joint_info;
+  joint_info.name = "static_hinge";
+  joint_info.parameters["position_noise_stddev"] = std::to_string(kPositionStdDev);
+  joint_info.parameters["velocity_noise_stddev"] = std::to_string(kVelocityStdDev);
+  joint_info.parameters["effort_noise_stddev"] = std::to_string(kEffortStdDev);
+  for (const auto* interface_name :
+       { hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY, hardware_interface::HW_IF_EFFORT })
+  {
+    hardware_interface::InterfaceInfo state_interface;
+    state_interface.name = interface_name;
+    joint_info.state_interfaces.push_back(state_interface);
+  }
+  hardware_info.joints.push_back(joint_info);
+
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+  mjModel* model = nullptr;
+  mjData* data = nullptr;
+  ASSERT_TRUE(wait_until([&]() {
+    interface_->get_model(model);
+    interface_->get_data(data);
+    return model != nullptr && data != nullptr && data->time > 0.0;
+  })) << "Simulation did not start stepping";
+
+  const int joint_id = mj_name2id(model, mjOBJ_JOINT, "static_hinge");
+  ASSERT_NE(joint_id, -1);
+  const int qpos_adr = model->jnt_qposadr[joint_id];
+  const int dof_adr = model->jnt_dofadr[joint_id];
+  // Captured once: with no gravity, no actuator and zero initial velocity, the joint never moves.
+  const double true_position = data->qpos[qpos_adr];
+  const double true_velocity = data->qvel[dof_adr];
+  const double true_effort = data->qfrc_actuator[dof_adr];
+
+  const auto state_interfaces = export_state_interfaces();
+  ASSERT_EQ(state_interfaces.size(), 3u);
+
+  constexpr int kSamples = 2000;
+  std::vector<double> position_samples, velocity_samples, effort_samples;
+  position_samples.reserve(kSamples);
+  velocity_samples.reserve(kSamples);
+  effort_samples.reserve(kSamples);
+  for (int i = 0; i < kSamples; ++i)
+  {
+    interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+    position_samples.push_back(get_value(*state_interfaces[0]) - true_position);
+    velocity_samples.push_back(get_value(*state_interfaces[1]) - true_velocity);
+    effort_samples.push_back(get_value(*state_interfaces[2]) - true_effort);
+  }
+
+  const auto position_stats = compute_stats(position_samples);
+  const auto velocity_stats = compute_stats(velocity_samples);
+  const auto effort_stats = compute_stats(effort_samples);
+
+  EXPECT_NEAR(position_stats.mean, 0.0, kPositionStdDev * 0.2);
+  EXPECT_NEAR(position_stats.stddev, kPositionStdDev, kPositionStdDev * 0.2);
+  EXPECT_NEAR(velocity_stats.mean, 0.0, kVelocityStdDev * 0.2);
+  EXPECT_NEAR(velocity_stats.stddev, kVelocityStdDev, kVelocityStdDev * 0.2);
+  EXPECT_NEAR(effort_stats.mean, 0.0, kEffortStdDev * 0.2);
+  EXPECT_NEAR(effort_stats.stddev, kEffortStdDev, kEffortStdDev * 0.2);
 
   mj_deleteData(data);
   mj_deleteModel(model);
