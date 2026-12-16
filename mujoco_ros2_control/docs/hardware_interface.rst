@@ -225,7 +225,7 @@ integrated-velocity dynamics.
 Joint State Noise
 ~~~~~~~~~~~~~~~~~
 
-Unlike sensors, MJCF has no attribute for joint-level noise, so each exported state interface takes its
+The MJCF standard has no attribute for joint-level noise, so each exported state interface takes its
 standard deviation directly as a ``ros2_control`` joint parameter: ``position_noise_stddev``, ``velocity_noise_stddev``,
 and ``effort_noise_stddev``. Each defaults to ``0`` (disabled) and is independent — set only the ones you need:
 
@@ -252,10 +252,10 @@ true standard deviation still matches the configured value). It only perturbs th
 
 .. note::
 
-   ``effort_noise_stddev`` does not affect anything about the mujoco side of the simulation directly, but shows up on
-   ros2_control state interfaces. ``position_noise_stddev`` and ``velocity_noise_stddev`` affect the built-in
-   mujoco_ros2_control position/velocity PIDs if they are used - the noisy values get fed into those controllers, so the
-   resulting control value is affected in that case.
+   ``position_noise_stddev`` and ``velocity_noise_stddev`` affect the built-in mujoco_ros2_control position/velocity
+   PIDs if they are used - the noisy values get fed into those controllers, so the resulting control value is affected
+   in that case. ``effort_noise_stddev`` does not affect anything about the mujoco side of the simulation directly, but
+   shows up on ros2_control state interfaces.
 
 .. _plugin_actuators:
 

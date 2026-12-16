@@ -228,13 +228,10 @@ private:
   bool register_mujoco_actuators();
 
   /**
-   * @brief Reads the `position_noise_stddev`, `velocity_noise_stddev`, `effort_noise_stddev` and
-   * `noise_distribution` ros2_control parameters for the joint matching `actuator_data.joint_name`, if one
-   * exists, and stores them on `actuator_data` so read() can perturb the actuator's exported HW_IF_POSITION,
-   * HW_IF_VELOCITY and HW_IF_EFFORT states. Invalid or absent configuration leaves noise disabled (stddev 0)
-   * for the affected field(s). This never writes noise into MuJoCo's `qpos`/`qvel`/`qfrc_actuator` themselves,
-   * but write()'s position/velocity PID feedback reads the noisy exported position/velocity state (not the
-   * clean simulated value), so position and velocity noise do reach `ctrl`; effort noise never does.
+   * @brief Reads this joint's noise stddev/distribution params into `actuator_data` for read() to use.
+   *
+   * Noise only perturbs the exported HW_IF_POSITION/VELOCITY/EFFORT states, never MuJoCo's own qpos/qvel/
+   * qfrc_actuator. Missing/invalid params leave the corresponding stddev at 0.
    */
   void configure_actuator_noise(MuJoCoActuatorData& actuator_data) const;
 
