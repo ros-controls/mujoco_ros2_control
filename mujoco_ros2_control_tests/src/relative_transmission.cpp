@@ -21,6 +21,7 @@
 #include <hardware_interface/hardware_info.hpp>
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 #include <pluginlib/class_list_macros.hpp>
+#include <transmission_interface/accessor.hpp>
 #include <transmission_interface/handle.hpp>
 #include <transmission_interface/transmission.hpp>
 #include <transmission_interface/transmission_loader.hpp>
@@ -33,43 +34,40 @@ namespace mujoco_ros2_control_tests
  *
  * joint = driven - reference. The reference actuator is commanded through another transmission, so
  * joint_to_actuator() only writes the driven actuator, and the reference is meant to be declared read_only.
+ * Only effort commands are forwarded: the test fixture commands relative_joint in effort.
  */
 class RelativeTransmission : public transmission_interface::Transmission
 {
 public:
-  RelativeTransmission(std::string driven_name, std::string reference_name)
-    : driven_name_(std::move(driven_name)), reference_name_(std::move(reference_name))
+  RelativeTransmission(std::string joint_name, std::string driven_name, std::string reference_name)
+    : joint_name_(std::move(joint_name))
+    , driven_name_(std::move(driven_name))
+    , reference_name_(std::move(reference_name))
   {
   }
 
   void configure(const std::vector<transmission_interface::JointHandle>& joint_handles,
                  const std::vector<transmission_interface::ActuatorHandle>& actuator_handles) override
   {
-    joint_position_ = find_handle(joint_handles, hardware_interface::HW_IF_POSITION);
-    joint_velocity_ = find_handle(joint_handles, hardware_interface::HW_IF_VELOCITY);
-    joint_effort_ = find_handle(joint_handles, hardware_interface::HW_IF_EFFORT);
-    driven_position_ = find_handle(actuator_handles, hardware_interface::HW_IF_POSITION, driven_name_);
-    driven_velocity_ = find_handle(actuator_handles, hardware_interface::HW_IF_VELOCITY, driven_name_);
-    driven_effort_ = find_handle(actuator_handles, hardware_interface::HW_IF_EFFORT, driven_name_);
-    reference_position_ = find_handle(actuator_handles, hardware_interface::HW_IF_POSITION, reference_name_);
-    reference_velocity_ = find_handle(actuator_handles, hardware_interface::HW_IF_VELOCITY, reference_name_);
+    joint_position_ = find_handle(joint_handles, joint_name_, hardware_interface::HW_IF_POSITION);
+    joint_velocity_ = find_handle(joint_handles, joint_name_, hardware_interface::HW_IF_VELOCITY);
+    joint_effort_ = find_handle(joint_handles, joint_name_, hardware_interface::HW_IF_EFFORT);
+    driven_position_ = find_handle(actuator_handles, driven_name_, hardware_interface::HW_IF_POSITION);
+    driven_velocity_ = find_handle(actuator_handles, driven_name_, hardware_interface::HW_IF_VELOCITY);
+    driven_effort_ = find_handle(actuator_handles, driven_name_, hardware_interface::HW_IF_EFFORT);
+    reference_position_ = find_handle(actuator_handles, reference_name_, hardware_interface::HW_IF_POSITION);
+    reference_velocity_ = find_handle(actuator_handles, reference_name_, hardware_interface::HW_IF_VELOCITY);
   }
 
   void actuator_to_joint() override
   {
-    reference_position_value_ = reference_position_.get_value();
-    reference_velocity_value_ = reference_velocity_.get_value();
-    joint_position_.set_value(driven_position_.get_value() - reference_position_value_);
-    joint_velocity_.set_value(driven_velocity_.get_value() - reference_velocity_value_);
+    joint_position_.set_value(driven_position_.get_value() - reference_position_.get_value());
+    joint_velocity_.set_value(driven_velocity_.get_value() - reference_velocity_.get_value());
     joint_effort_.set_value(driven_effort_.get_value());
   }
 
-  // Uses the reference state of the last actuator_to_joint(): the reference's passthrough may already hold the command
-  // of the transmission that drives it.
   void joint_to_actuator() override
   {
-    driven_position_.set_value(joint_position_.get_value() + reference_position_value_);
-    driven_velocity_.set_value(joint_velocity_.get_value() + reference_velocity_value_);
     driven_effort_.set_value(joint_effort_.get_value());
   }
 
@@ -85,24 +83,20 @@ public:
 
 private:
   template <typename HandleT>
-  static HandleT find_handle(const std::vector<HandleT>& handles, const std::string& interface_name,
-                             const std::string& prefix_name = "")
+  static HandleT find_handle(const std::vector<HandleT>& handles, const std::string& name,
+                             const std::string& interface_name)
   {
-    const auto it = std::find_if(handles.begin(), handles.end(), [&](const HandleT& handle) {
-      return handle.get_interface_name() == interface_name &&
-             (prefix_name.empty() || handle.get_prefix_name() == prefix_name);
-    });
-    if (it == handles.end())
+    const auto found = transmission_interface::get_ordered_handles(handles, { name }, interface_name);
+    if (found.empty())
     {
-      throw std::runtime_error("RelativeTransmission: no '" + interface_name + "' handle for '" + prefix_name + "'");
+      throw std::runtime_error("RelativeTransmission: no '" + interface_name + "' handle for '" + name + "'");
     }
-    return *it;
+    return found.front();
   }
 
+  std::string joint_name_;
   std::string driven_name_;
   std::string reference_name_;
-  double reference_position_value_ = 0.0;
-  double reference_velocity_value_ = 0.0;
 
   transmission_interface::JointHandle joint_position_ = { "", "", nullptr };
   transmission_interface::JointHandle joint_velocity_ = { "", "", nullptr };
@@ -137,7 +131,8 @@ public:
       throw std::runtime_error("RelativeTransmission '" + transmission_info.name +
                                "' needs exactly one joint and two actuators");
     }
-    return std::make_shared<RelativeTransmission>(actuator_with_role("driven"), actuator_with_role("reference"));
+    return std::make_shared<RelativeTransmission>(transmission_info.joints.front().name, actuator_with_role("driven"),
+                                                  actuator_with_role("reference"));
   }
 };
 
