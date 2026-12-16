@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.16)
 
 project(mujoco_ros2_control_tests)
 
+find_package(ros2_control_cmake REQUIRED)
+set_compiler_options()
+export_windows_symbols()
+
 find_package(ament_cmake REQUIRED)
 
 if(BUILD_TESTING)

@@ -65,16 +65,16 @@ void ReadVector(std::vector<T>& output, const std::string& input)
   while (getline(ss, item, delim))
   {
     CheckAttr(item);
-    output.push_back(strtod(item.c_str(), nullptr));
+    output.push_back(static_cast<T>(strtod(item.c_str(), nullptr)));
   }
 }
 
 // Evenly spaced numbers over a specified interval.
 void LinSpace(mjtNum lower, mjtNum upper, int n, std::vector<mjtNum>& array)
 {
-  if (array.size() < n)
+  if (array.size() < static_cast<std::size_t>(n))
   {
-    array.resize(n);
+    array.resize(static_cast<std::size_t>(n));
   }
   mjtNum increment = n > 1 ? (upper - lower) / (n - 1) : 0;
   for (int i = 0; i < n; ++i)
