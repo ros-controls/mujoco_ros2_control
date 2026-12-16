@@ -387,13 +387,18 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   const bool headless = hardware_interface::parse_bool(get_hardware_parameter("headless").value_or("false"));
 
   // Selects how position PID controllers compute their derivative term
-  position_pid_type_ = parse_position_pid_type(get_hardware_parameter_or("position_pid_type", "derivative_on_error"));
+  position_pid_derivative_on_measurement_ = parse_position_pid_derivative_on_measurement(
+      get_hardware_parameter_or("position_pid_type", "derivative_on_error"));
 
   const std::string mujoco_model_topic = get_hardware_parameter_or("mujoco_model_topic", "/mujoco_robot_description");
 
+  // Optional: body for the viewer camera to track on startup
+  const std::string camera_tracked_body = get_hardware_parameter_or("camera_tracked_body", "");
+
   // Construct the simulation wrapper with the loaded parameters.
   simulation_ = std::make_unique<MujocoSimulation>();
-  if (!simulation_->initialize(get_node(), model_path, mujoco_model_topic, sim_speed_factor, headless))
+  if (!simulation_->initialize(get_node(), model_path, mujoco_model_topic, sim_speed_factor, headless,
+                               camera_tracked_body))
   {
     return hardware_interface::CallbackReturn::ERROR;
   }
@@ -1262,7 +1267,7 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     else if (actuator.is_position_pid_control_enabled)
     {
       const double error = actuator.position_interface.command_ - control_state_.qpos[actuator.mj_pos_adr];
-      if (position_pid_type_ == PidType::kDerivativeOnMeasurement)
+      if (position_pid_derivative_on_measurement_)
       {
         const double error_dot = -actuator.velocity_interface.state_;
         control_data->ctrl[actuator.mj_actuator_id] =
@@ -2552,6 +2557,11 @@ void MujocoSystemInterface::get_model(mjModel*& dest)
 void MujocoSystemInterface::get_data(mjData*& dest)
 {
   simulation_->copy_physics_data(dest);
+}
+
+mjvCamera MujocoSystemInterface::get_camera() const
+{
+  return simulation_->camera();
 }
 
 void MujocoSystemInterface::set_data(mjData* mj_data)

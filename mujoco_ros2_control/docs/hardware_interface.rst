@@ -41,6 +41,10 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: name of a body for the viewer camera to track on startup. When set, the
+            camera starts in tracking mode instead of the default free camera. -->
+       <param name="camera_tracked_body">base_link</param>
+
        <!-- Optional: how position PID controllers (from pids_config_file) compute their derivative term.
             "derivative_on_error" (default) lets the PID controller differentiate the position error itself
             from successive samples; "derivative_on_measurement" instead feeds it the negated feedback velocity
@@ -89,6 +93,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``override_start_position_file``
      - string
      - empty (not used)
+   * - ``camera_tracked_body``
+     - string
+     - empty (default free camera)
    * - ``odom_free_joint_name``
      - string
      - ``floating_base_joint``
