@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <thread>
@@ -106,6 +107,44 @@ constexpr const char* kPluginActuatorTestModel = R"(<?xml version="1.0"?>
 </mujoco>
 )";
 
+// Motor actuator with position and velocity PIDs. Gravity is disabled and the joint is heavily damped, such that
+// the joint barely moves and the sign of the PID output is determined by the sign of the command.
+constexpr const char* kMotorTestModel = R"(<?xml version="1.0"?>
+<mujoco model="motor_system_interface">
+  <option timestep="0.002" gravity="0 0 0"/>
+
+  <worldbody>
+    <body name="arm" pos="0 0 0">
+      <joint name="motor_joint" type="hinge" axis="0 1 0" damping="10"/>
+      <geom type="capsule" size="0.02" fromto="0 0 0 0.3 0 0" mass="1"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="motor_joint" joint="motor_joint" ctrllimited="true" ctrlrange="-1 1"/>
+  </actuator>
+</mujoco>
+)";
+
+constexpr const char* kMotorPidConfig = R"(/**:
+  ros__parameters:
+    pid_gains:
+      position:
+        motor_joint:
+          p: 10.0
+          i: 0.0
+          d: 0.0
+          i_clamp_max: 1.0
+          i_clamp_min: -1.0
+      velocity:
+        motor_joint:
+          p: 10.0
+          i: 0.0
+          d: 0.0
+          i_clamp_max: 1.0
+          i_clamp_min: -1.0
+)";
+
 // Registers a no-op actuator plugin with MuJoCo so models can reference it.
 //
 // Safe to call from every test: the registration happens once per process (the function-local static), because
@@ -133,6 +172,8 @@ void register_test_actuator_plugin()
 const std::string kTestModelPath = "/tmp/test_mujoco_system_interface_model.xml";
 const std::string kIntVelocityTestModelPath = "/tmp/test_mujoco_system_interface_intvelocity_model.xml";
 const std::string kPluginActuatorTestModelPath = "/tmp/test_mujoco_system_interface_plugin_actuator_model.xml";
+const std::string kMotorTestModelPath = "/tmp/test_mujoco_system_interface_motor_model.xml";
+const std::string kMotorPidConfigPath = "/tmp/test_mujoco_system_interface_motor_pids.yaml";
 void write_test_model()
 {
   std::ofstream file(kTestModelPath);
@@ -152,6 +193,16 @@ void write_intvelocity_test_model()
   std::ofstream file(kIntVelocityTestModelPath);
   file << kIntVelocityTestModel;
   file.close();
+}
+
+void write_motor_test_model()
+{
+  std::ofstream model_file(kMotorTestModelPath);
+  model_file << kMotorTestModel;
+  model_file.close();
+  std::ofstream pid_file(kMotorPidConfigPath);
+  pid_file << kMotorPidConfig;
+  pid_file.close();
 }
 
 // Builds a ros2_control magnetometer ComponentInfo mapped to `mujoco_sensor_name`, with the standard
@@ -244,9 +295,12 @@ protected:
     {
       std::filesystem::remove(kIntVelocityTestModelPath);
     }
-    if (std::filesystem::exists(kPluginActuatorTestModelPath))
+    for (const auto& path : { kPluginActuatorTestModelPath, kMotorTestModelPath, kMotorPidConfigPath })
     {
-      std::filesystem::remove(kPluginActuatorTestModelPath);
+      if (std::filesystem::exists(path))
+      {
+        std::filesystem::remove(path);
+      }
     }
   }
 
@@ -383,6 +437,266 @@ TEST_F(MujocoSystemInterfaceTest, IntVelocityActuatorSupportsVelocityCommandInte
   mj_deleteModel(model);
 }
 
+// Releasing a velocity command interface must stop the actuator instead of keeping the last command, and claiming
+// the interface again must resume writing the command.
+TEST_F(MujocoSystemInterfaceTest, ReleasedVelocityCommandInterfaceStopsActuator)
+{
+  write_intvelocity_test_model();
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["mujoco_model"] = kIntVelocityTestModelPath;
+
+  hardware_interface::ComponentInfo joint_info;
+  joint_info.name = "wheel_joint";
+
+  hardware_interface::InterfaceInfo command_interface;
+  command_interface.name = hardware_interface::HW_IF_VELOCITY;
+  joint_info.command_interfaces.push_back(command_interface);
+
+  for (const auto* interface_name :
+       { hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY, hardware_interface::HW_IF_EFFORT })
+  {
+    hardware_interface::InterfaceInfo state_interface;
+    state_interface.name = interface_name;
+    joint_info.state_interfaces.push_back(state_interface);
+  }
+  hardware_info.joints.push_back(joint_info);
+
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+  mjModel* model = nullptr;
+  interface_->get_model(model);
+  ASSERT_NE(model, nullptr);
+  const int actuator_id = mj_name2id(model, mjOBJ_ACTUATOR, "wheel_joint");
+  ASSERT_NE(actuator_id, -1);
+
+#if ROS_DISTRO_HUMBLE
+  auto command_interfaces = interface_->export_command_interfaces();
+  ASSERT_EQ(command_interfaces.size(), 1u);
+  auto& exported_command_interface = command_interfaces.front();
+  auto set_command = [&](double value) { exported_command_interface.set_value(value); };
+#else
+  auto command_interfaces = interface_->on_export_command_interfaces();
+  ASSERT_EQ(command_interfaces.size(), 1u);
+  auto& exported_command_interface = *command_interfaces.front();
+  auto set_command = [&](double value) { ASSERT_TRUE(exported_command_interface.set_value(value)); };
+#endif
+
+  // Run a read/write cycle, like the controller manager, and wait until the simulation applies the control.
+  // The read is required, since write() starts from the control values read back from the simulation.
+  auto write_and_expect_ctrl = [&](double expected_ctrl) {
+    ASSERT_EQ(interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+              hardware_interface::return_type::OK);
+    ASSERT_EQ(interface_->write(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+              hardware_interface::return_type::OK);
+    EXPECT_TRUE(wait_until([&]() {
+      mjData* data = nullptr;
+      interface_->get_data(data);
+      const bool applied = data != nullptr && std::abs(data->ctrl[actuator_id] - expected_ctrl) < 1e-9;
+      mj_deleteData(data);
+      return applied;
+    })) << "Actuator ctrl did not reach "
+        << expected_ctrl;
+  };
+
+  const std::vector<std::string> velocity_interface = { "wheel_joint/" +
+                                                        std::string(hardware_interface::HW_IF_VELOCITY) };
+
+  // The claimed velocity interface is written to the actuator.
+  set_command(2.0);
+  write_and_expect_ctrl(2.0);
+
+  // After releasing the interface, the last command is no longer applied and the actuator is stopped.
+  set_command(3.0);
+  ASSERT_EQ(interface_->perform_command_mode_switch({}, velocity_interface), hardware_interface::return_type::OK);
+  write_and_expect_ctrl(0.0);
+
+  // Claiming the interface again resumes writing the command.
+  ASSERT_EQ(interface_->perform_command_mode_switch(velocity_interface, {}), hardware_interface::return_type::OK);
+  write_and_expect_ctrl(3.0);
+
+  mj_deleteModel(model);
+}
+
+// Motor actuator with position, velocity and effort command interfaces, using the position and velocity PIDs.
+// Checks what is applied to the actuator when command interfaces are released and claimed.
+class MotorActuatorCommandModeSwitchTest : public MujocoSystemInterfaceTest
+{
+protected:
+  void SetUp() override
+  {
+    MujocoSystemInterfaceTest::SetUp();
+    write_motor_test_model();
+    auto hardware_info = create_hardware_info();
+    hardware_info.hardware_parameters["mujoco_model"] = kMotorTestModelPath;
+    hardware_info.hardware_parameters["pids_config_file"] = kMotorPidConfigPath;
+
+    hardware_interface::ComponentInfo joint_info;
+    joint_info.name = "motor_joint";
+    for (const auto* interface_name :
+         { hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY, hardware_interface::HW_IF_EFFORT })
+    {
+      hardware_interface::InterfaceInfo interface_info;
+      interface_info.name = interface_name;
+      joint_info.command_interfaces.push_back(interface_info);
+      joint_info.state_interfaces.push_back(interface_info);
+    }
+    hardware_info.joints.push_back(joint_info);
+
+    ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+    mjModel* model = nullptr;
+    interface_->get_model(model);
+    ASSERT_NE(model, nullptr);
+    actuator_id_ = mj_name2id(model, mjOBJ_ACTUATOR, "motor_joint");
+    mj_deleteModel(model);
+    ASSERT_NE(actuator_id_, -1);
+
+#if ROS_DISTRO_HUMBLE
+    command_interfaces_ = interface_->export_command_interfaces();
+#else
+    command_interfaces_ = interface_->on_export_command_interfaces();
+#endif
+    ASSERT_EQ(command_interfaces_.size(), 3u);
+
+    // Start without any claimed command interface
+    ASSERT_EQ(interface_->perform_command_mode_switch({}, { name(hardware_interface::HW_IF_POSITION) }),
+              hardware_interface::return_type::OK);
+  }
+
+  static std::string name(const std::string& interface_type)
+  {
+    return "motor_joint/" + interface_type;
+  }
+
+  void set_command(const std::string& interface_type, double value)
+  {
+    for (auto& command_interface : command_interfaces_)
+    {
+#if ROS_DISTRO_HUMBLE
+      if (command_interface.get_name() == name(interface_type))
+      {
+        command_interface.set_value(value);
+        return;
+      }
+#else
+      if (command_interface->get_name() == name(interface_type))
+      {
+        ASSERT_TRUE(command_interface->set_value(value));
+        return;
+      }
+#endif
+    }
+    FAIL() << "Command interface " << name(interface_type) << " not found";
+  }
+
+  void switch_mode(const std::vector<std::string>& start, const std::vector<std::string>& stop)
+  {
+    ASSERT_EQ(interface_->perform_command_mode_switch(start, stop), hardware_interface::return_type::OK);
+  }
+
+  // Run a read/write cycle, like the controller manager, and wait until the simulation applies a control that
+  // satisfies the condition.
+  void write_and_expect_ctrl(const std::function<bool(double)>& condition, const std::string& description)
+  {
+    ASSERT_EQ(interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+              hardware_interface::return_type::OK);
+    ASSERT_EQ(interface_->write(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+              hardware_interface::return_type::OK);
+    double ctrl = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_TRUE(wait_until([&]() {
+      mjData* data = nullptr;
+      interface_->get_data(data);
+      if (data == nullptr)
+      {
+        return false;
+      }
+      ctrl = data->ctrl[actuator_id_];
+      mj_deleteData(data);
+      return condition(ctrl);
+    })) << "Actuator ctrl "
+        << ctrl << " is not " << description;
+  }
+
+  void write_and_expect_ctrl(double expected_ctrl)
+  {
+    write_and_expect_ctrl([expected_ctrl](double ctrl) { return std::abs(ctrl - expected_ctrl) < 1e-9; },
+                          std::to_string(expected_ctrl));
+  }
+
+  static bool is_positive(double ctrl)
+  {
+    return ctrl > 0.5;
+  }
+
+  static bool is_negative(double ctrl)
+  {
+    return ctrl < -0.5;
+  }
+
+  int actuator_id_{ -1 };
+#if ROS_DISTRO_HUMBLE
+  std::vector<hardware_interface::CommandInterface> command_interfaces_;
+#else
+  std::vector<hardware_interface::CommandInterface::SharedPtr> command_interfaces_;
+#endif
+};
+
+// Releasing an effort command interface on a motor actuator removes the torque instead of keeping the last command.
+TEST_F(MotorActuatorCommandModeSwitchTest, ReleasedEffortCommandInterfaceStopsActuator)
+{
+  switch_mode({ name(hardware_interface::HW_IF_EFFORT) }, {});
+  set_command(hardware_interface::HW_IF_EFFORT, 0.5);
+  write_and_expect_ctrl(0.5);
+
+  set_command(hardware_interface::HW_IF_EFFORT, 0.75);
+  switch_mode({}, { name(hardware_interface::HW_IF_EFFORT) });
+  write_and_expect_ctrl(0.0);
+
+  switch_mode({ name(hardware_interface::HW_IF_EFFORT) }, {});
+  write_and_expect_ctrl(0.75);
+}
+
+// Releasing a velocity command interface that is tracked by a velocity PID stops the actuator.
+TEST_F(MotorActuatorCommandModeSwitchTest, ReleasedVelocityPidCommandInterfaceStopsActuator)
+{
+  switch_mode({ name(hardware_interface::HW_IF_VELOCITY) }, {});
+  set_command(hardware_interface::HW_IF_VELOCITY, 1.0);
+  write_and_expect_ctrl(is_positive, "positive");
+
+  switch_mode({}, { name(hardware_interface::HW_IF_VELOCITY) });
+  write_and_expect_ctrl(0.0);
+
+  set_command(hardware_interface::HW_IF_VELOCITY, -1.0);
+  switch_mode({ name(hardware_interface::HW_IF_VELOCITY) }, {});
+  write_and_expect_ctrl(is_negative, "negative");
+}
+
+// Releasing a position command interface that is tracked by a position PID keeps the PID running on the last setpoint,
+// such that the joint holds its position. The setpoint written by the controller while it is deactivated is applied.
+TEST_F(MotorActuatorCommandModeSwitchTest, ReleasedPositionPidCommandInterfaceHoldsPosition)
+{
+  switch_mode({ name(hardware_interface::HW_IF_POSITION) }, {});
+  set_command(hardware_interface::HW_IF_POSITION, 1.0);
+  write_and_expect_ctrl(is_positive, "positive");
+
+  set_command(hardware_interface::HW_IF_POSITION, -1.0);
+  switch_mode({}, { name(hardware_interface::HW_IF_POSITION) });
+  write_and_expect_ctrl(is_negative, "negative");
+}
+
+// Switching directly from velocity to position in a single mode switch must apply the position PID, not stop the
+// actuator.
+TEST_F(MotorActuatorCommandModeSwitchTest, SwitchFromVelocityToPositionAppliesPositionCommand)
+{
+  switch_mode({ name(hardware_interface::HW_IF_VELOCITY) }, {});
+  set_command(hardware_interface::HW_IF_VELOCITY, 1.0);
+  write_and_expect_ctrl(is_positive, "positive");
+
+  set_command(hardware_interface::HW_IF_POSITION, -1.0);
+  switch_mode({ name(hardware_interface::HW_IF_POSITION) }, { name(hardware_interface::HW_IF_VELOCITY) });
+  write_and_expect_ctrl(is_negative, "negative");
+}
+
 // Plugin actuators own their control loop, so the declared ros2_control command interface is written straight to ctrl,
 // whatever interface is declared. Check all three, and that the actuator is accepted with each.
 class PluginActuatorCommandInterfaceTest : public MujocoSystemInterfaceTest,
@@ -447,8 +761,25 @@ TEST_P(PluginActuatorCommandInterfaceTest, CommandIsWrittenDirectlyToCtrl)
     interface_->get_data(data);
     return data != nullptr && std::abs(data->ctrl[actuator_id] - command) < 1e-9;
   })) << "Command was not written to the plugin actuator ctrl input";
-
   mj_deleteData(data);
+
+  // Releasing the command interface leaves the ctrl input of a plugin actuator untouched, since only the plugin knows
+  // how to interpret it.
+  ASSERT_EQ(interface_->perform_command_mode_switch({}, { "plugin_joint/" + interface_name }),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(interface_->read(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(interface_->write(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002)),
+            hardware_interface::return_type::OK);
+  // Give the simulation time to apply the control written above
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  mjData* released_data = nullptr;
+  interface_->get_data(released_data);
+  ASSERT_NE(released_data, nullptr);
+  EXPECT_NEAR(released_data->ctrl[actuator_id], command, 1e-9)
+      << "Releasing the command interface changed the plugin ctrl";
+
+  mj_deleteData(released_data);
   mj_deleteModel(model);
 }
 
