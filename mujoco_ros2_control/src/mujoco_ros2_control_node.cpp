@@ -33,15 +33,8 @@ namespace
 int const kSchedPriority = 50;
 
 // Applies the configured `cpu_affinity` and SCHED_FIFO priority to whichever thread calls this.
-//
-// This needs to run on more than just cm_thread (the read/update/write loop): when using sim time,
-// cm_thread spends most of its time blocked inside cm->get_clock()->sleep_until(), which for a
-// RCL_ROS_TIME clock only wakes once a /clock message has been received and processed - i.e. once
-// whatever thread is spinning cm's executor runs that subscription's callback. SCHED_FIFO priority
-// only helps a thread that is runnable and contending for CPU; it does nothing to speed up a thread
-// that is asleep waiting on another, lower-priority thread to notify it. So cm_thread being
-// SCHED_FIFO is not sufficient on its own - the executor thread needs the same treatment, or
-// cm_thread's wakeups stay gated by whatever scheduling delay that thread experiences.
+// Needed on the executor thread too, not just cm_thread: with sim time, cm_thread's wakeup is
+// gated on the executor thread processing /clock, so that thread needs RT priority as well.
 void apply_realtime_thread_settings(const std::shared_ptr<controller_manager::ControllerManager>& cm,
                                     int thread_priority, const char* thread_label)
 {
@@ -156,15 +149,8 @@ int main(int argc, char** argv)
     std::this_thread::sleep_for(period);
 
     std::chrono::steady_clock::time_point next_iteration_time{ std::chrono::steady_clock::now() };
-    // DIAGNOSTIC: wall-clock timestamp of the previous iteration, tracked independently of sim
-    // time. Lets us tell apart two different failure modes that otherwise both look like "the
-    // control loop saw a multi-cycle jump in sim state":
-    //   (a) this thread itself woke up late (its own OS scheduling is the bottleneck), vs.
-    //   (b) this thread woke up right on its ~nominal wall-clock cadence, but the sim clock it
-    //       read had already jumped by more than one tick - which would point at delivery lag on
-    //       whatever thread services the /clock subscription (the `executor->spin()` thread, a
-    //       *different* thread from this one and not given any real-time priority), not at this
-    //       loop's own scheduling.
+    // Wall-clock time of the previous iteration, used below to tell this thread waking up late
+    // apart from a sim-clock jump caused by delivery lag on the executor thread.
     auto previous_wall_time = std::chrono::steady_clock::now();
 
     while (rclcpp::ok())
@@ -179,13 +165,9 @@ int main(int argc, char** argv)
       const auto wall_measured_period = current_wall_time - previous_wall_time;
       previous_wall_time = current_wall_time;
 
-      // DIAGNOSTIC: the wall-clock overrun check below only runs when NOT using sim time, so it
-      // never fires for this (use_sim_time == true) deployment. This is the sim-time equivalent,
-      // augmented with the wall-clock period above so we can tell which of (a)/(b) above happened:
-      // if measured_period (sim time) is well above the nominal period, more sim time (and
-      // physics state change) has elapsed than one nominal cycle's worth; whether that's because
-      // this thread woke up late, or woke up on time but read a clock that had already jumped,
-      // is determined by whether wall_measured_period is *also* elevated.
+      // Sim-time equivalent of the wall-clock overrun check below (which never fires here, since
+      // use_sim_time is true); wall_measured_period tells apart a late wakeup of this thread from
+      // the sim clock itself having jumped.
       if (use_sim_time)
       {
         const double measured_period_ms = measured_period.seconds() * 1000.0;
@@ -250,9 +232,8 @@ int main(int argc, char** argv)
     }
   });
 
-  // The executor thread (this one) services cm's /clock subscription, which is what cm_thread's
-  // sim-time sleep_until() wakeup is actually gated on - see apply_realtime_thread_settings() above.
-  // Without this, cm_thread can be fully SCHED_FIFO and still observe late wall-clock wakeups.
+  // Services cm's /clock subscription, which cm_thread's sim-time wakeup is gated on - needs RT
+  // priority too, or cm_thread stays SCHED_FIFO for nothing (see apply_realtime_thread_settings()).
   // apply_realtime_thread_settings(cm, thread_priority, "executor thread (services /clock and other subscriptions)");
 
   executor->add_node(cm);
