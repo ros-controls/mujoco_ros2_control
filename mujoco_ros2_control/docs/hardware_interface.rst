@@ -182,6 +182,8 @@ parameters set on the node that owns it:
 
 See ``apply_realtime_thread_settings()`` in
 `realtime_utils.hpp <../include/mujoco_ros2_control/realtime_utils.hpp>`_ for the implementation.
+See `ros2_control docs <https://control.ros.org/master/doc/ros2_control/controller_manager/doc/userdoc.html>`_
+for more information on how to configure your machine.
 
 Joints
 ------
