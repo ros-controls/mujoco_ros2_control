@@ -110,7 +110,7 @@ int main(int argc, char ** argv)
       rclcpp::Time previous_time = get_cm_now(cm);
       std::this_thread::sleep_for(period);
 
-      std::chrono::steady_clock::time_point next_iteration_time{ std::chrono::steady_clock::now() };
+      std::chrono::steady_clock::time_point next_iteration_time{std::chrono::steady_clock::now()};
       // Wall-clock time of the previous iteration, used below to tell this thread waking up late
       // apart from a sim-clock jump caused by delivery lag on the executor thread.
       auto previous_wall_time = std::chrono::steady_clock::now();
@@ -153,10 +153,10 @@ int main(int argc, char ** argv)
             // `sleep_until` may throw if sim time stops (e.g., simulation shutdown).
             cm->get_clock()->sleep_until(current_time + period);
           }
-          catch (const std::runtime_error& e)
+          catch (const std::runtime_error & e)
           {
-            RCLCPP_ERROR(cm->get_logger(), "Sleep_until failed with error: %s. Exiting control loop and aborting....",
-                        e.what());
+            RCLCPP_ERROR(cm->get_logger(),
+            "Sleep_until failed with error: %s. Exiting control loop and aborting....", e.what());
             break;
           }
         }
@@ -167,21 +167,23 @@ int main(int argc, char ** argv)
           if (manage_overruns && next_iteration_time < time_now)
           {
             const double time_diff =
-                static_cast<double>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(time_now - next_iteration_time).count()) /
-                1.e6;
+              static_cast<double>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(time_now - next_iteration_time)
+                  .count()) /
+              1.e6;
             const double cm_period = 1.e3 / static_cast<double>(cm->get_update_rate());
             const int overrun_count = static_cast<int>(std::ceil(time_diff / cm_period));
-            RCLCPP_WARN_THROTTLE(cm->get_logger(), *cm->get_clock(), 1000,
-                                "Overrun detected! The controller manager missed its desired rate of %d Hz. The loop "
-                                "took %f ms (missed cycles : %d).",
-                                cm->get_update_rate(), time_diff + cm_period, overrun_count + 1);
+            RCLCPP_WARN_THROTTLE(
+              cm->get_logger(), *cm->get_clock(), 1000,
+              "Overrun detected! The controller manager missed its desired rate of %d Hz. The loop "
+              "took %f ms (missed cycles : %d).",
+              cm->get_update_rate(), time_diff + cm_period, overrun_count + 1);
             next_iteration_time += (overrun_count * period);
           }
           std::this_thread::sleep_until(next_iteration_time);
         }
       }
-  });
+    });
 
   executor->add_node(cm);
   executor->spin();
