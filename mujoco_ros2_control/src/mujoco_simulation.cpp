@@ -867,8 +867,7 @@ void MujocoSimulation::start_physics_thread()
 
   // When the interface is activated, we start the physics engine.
   physics_thread_ = std::thread([this]() {
-    const int thread_priority = node_->get_parameter_or<int>("thread_priority", kPhysicsSchedPriority);
-    apply_realtime_thread_settings(node_, thread_priority, "MuJoCo physics thread");
+    apply_realtime_thread_settings(node_, kPhysicsSchedPriority, "MuJoCo physics thread");
 
     // Load the simulation and do an initial forward pass
     RCLCPP_INFO(get_logger(), "Starting the MuJoCo physics thread...");

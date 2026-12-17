@@ -72,10 +72,8 @@ int main(int argc, char** argv)
   RCLCPP_INFO(cm->get_logger(), "update rate is %d Hz", cm->get_update_rate());
   const bool manage_overruns = cm->get_parameter_or<bool>("overruns.manage", true);
   RCLCPP_INFO(cm->get_logger(), "Overruns handling is : %s", manage_overruns ? "enabled" : "disabled");
-  const int thread_priority = cm->get_parameter_or<int>("thread_priority", kSchedPriority);
-  RCLCPP_INFO(cm->get_logger(), "Spawning %s RT thread with scheduler priority: %d", cm->get_name(), thread_priority);
 
-  std::thread cm_thread([cm, thread_priority, use_sim_time, manage_overruns]() {
+  std::thread cm_thread([cm, use_sim_time, manage_overruns]() {
     // portable function that gets now from the cm on humble or later appropriately
     auto get_cm_now = [](const auto& ctrl_mgr) -> rclcpp::Time {
 #if HARDWARE_INTERFACE_VERSION_MAJOR < 3
@@ -85,7 +83,7 @@ int main(int argc, char** argv)
 #endif
     };
 
-    mujoco_ros2_control::apply_realtime_thread_settings(cm, thread_priority,
+    mujoco_ros2_control::apply_realtime_thread_settings(cm, kSchedPriority,
                                                         "controller manager read/update/write thread");
 
     // CHANGED FROM UPSTREAM
@@ -178,11 +176,6 @@ int main(int argc, char** argv)
       }
     }
   });
-
-  // Services cm's /clock subscription, which cm_thread's sim-time wakeup is gated on - needs RT
-  // priority too, or cm_thread stays SCHED_FIFO for nothing (see apply_realtime_thread_settings()).
-  mujoco_ros2_control::apply_realtime_thread_settings(cm, thread_priority,
-                                                      "executor thread (services /clock and other subscriptions)");
 
   executor->add_node(cm);
   executor->spin();

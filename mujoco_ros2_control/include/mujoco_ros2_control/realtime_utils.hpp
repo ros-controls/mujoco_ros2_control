@@ -34,17 +34,18 @@ namespace mujoco_ros2_control
 /**
  * @brief Applies the configured `cpu_affinity` and SCHED_FIFO priority to whichever thread calls this.
  *
- * `cpu_affinity` may be a single integer or an integer array parameter; if unset, no affinity is
- * applied. Takes a plain `rclcpp::Node::SharedPtr` since `controller_manager::ControllerManager`
- * (the other caller) is itself an `rclcpp::Node` subclass and converts implicitly.
+ * Reads the `thread_priority` and `cpu_affinity` parameters from `node` and applies them. `cpu_affinity` may be a
+ * single integer or an integer array parameter; if unset, no affinity is applied.
  *
- * @param node The node whose `cpu_affinity` parameter (if any) is read, and whose logger is used.
- * @param thread_priority SCHED_FIFO priority to apply to the calling thread.
+ * @param node The node whose parameters (if any) are read, and whose logger is used.
+ * @param default_thread_priority SCHED_FIFO priority used if `thread_priority` is unset.
  * @param thread_label Human-readable name of the calling thread, used in log messages.
  */
-inline void apply_realtime_thread_settings(const rclcpp::Node::SharedPtr& node, int thread_priority,
+inline void apply_realtime_thread_settings(const rclcpp::Node::SharedPtr& node, int default_thread_priority,
                                            const char* thread_label)
 {
+  const int thread_priority = node->get_parameter_or<int>("thread_priority", default_thread_priority);
+
   rclcpp::Parameter cpu_affinity_param;
   if (node->get_parameter("cpu_affinity", cpu_affinity_param))
   {
