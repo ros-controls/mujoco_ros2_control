@@ -57,6 +57,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include "lodepng.h"
+#include "mujoco_ros2_control/realtime_utils.hpp"
 
 #define ROS_DISTRO_HUMBLE (HARDWARE_INTERFACE_VERSION_MAJOR < 3)
 
@@ -75,6 +76,10 @@ const int kErrorLength = 1024;           // load error string length
 // sustained compute pressure. Set to a large value (e.g. 1'000'000) to restore the original
 // uncapped catch-up behavior.
 const int kMaxCatchupStepsPerIteration = 999;
+// Reference: https://man7.org/linux/man-pages/man2/sched_setparam.2.html
+// Default priority for the physics thread when configuring SCHED_FIFO scheduling, mirroring
+// the controller manager's control loop thread (see mujoco_ros2_control_node.cpp).
+const int kPhysicsSchedPriority = 50;
 
 using Seconds = std::chrono::duration<double>;
 
@@ -869,6 +874,9 @@ void MujocoSimulation::start_physics_thread()
 
   // When the interface is activated, we start the physics engine.
   physics_thread_ = std::thread([this]() {
+    const int thread_priority = node_->get_parameter_or<int>("thread_priority", kPhysicsSchedPriority);
+    apply_realtime_thread_settings(node_, thread_priority, "MuJoCo physics thread");
+
     // Load the simulation and do an initial forward pass
     RCLCPP_INFO(get_logger(), "Starting the MuJoCo physics thread...");
     if (this->headless_)
@@ -1702,7 +1710,7 @@ void MujocoSimulation::physics_loop()
             {
               RCLCPP_WARN(get_logger(),
                           "Physics loop caught up with %d mj_step() calls in a single iteration (wall-clock "
-                          "%.3f ms) - control loop will observe a multi-step jump in state this tick.",
+                          "%.3f ms).",
                           catchup_step_count, Seconds(currentCPU - startCPU).count() * 1000.0);
             }
           }

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <errno.h>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -23,6 +22,8 @@
 #include <rclcpp/executors.hpp>
 #include <realtime_tools/realtime_helpers.hpp>
 
+#include "mujoco_ros2_control/realtime_utils.hpp"
+
 using namespace std::chrono_literals;
 
 namespace
@@ -31,50 +32,6 @@ namespace
 // This value is used when configuring the main loop to use SCHED_FIFO scheduling
 // We use a midpoint RT priority to allow maximum flexibility to users
 int const kSchedPriority = 50;
-
-// Applies the configured `cpu_affinity` and SCHED_FIFO priority to whichever thread calls this.
-// Needed on the executor thread too, not just cm_thread: with sim time, cm_thread's wakeup is
-// gated on the executor thread processing /clock, so that thread needs RT priority as well.
-void apply_realtime_thread_settings(const std::shared_ptr<controller_manager::ControllerManager>& cm,
-                                    int thread_priority, const char* thread_label)
-{
-  rclcpp::Parameter cpu_affinity_param;
-  if (cm->get_parameter("cpu_affinity", cpu_affinity_param))
-  {
-    std::vector<int> cpus = {};
-    if (cpu_affinity_param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER)
-    {
-      cpus = { static_cast<int>(cpu_affinity_param.as_int()) };
-    }
-    else if (cpu_affinity_param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER_ARRAY)
-    {
-      const auto cpu_affinity_param_array = cpu_affinity_param.as_integer_array();
-      std::for_each(cpu_affinity_param_array.begin(), cpu_affinity_param_array.end(),
-                    [&cpus](int cpu) { cpus.push_back(static_cast<int>(cpu)); });
-    }
-    const auto affinity_result = realtime_tools::set_current_thread_affinity(cpus);
-    if (!affinity_result.first)
-    {
-      RCLCPP_WARN(cm->get_logger(), "Unable to set the CPU affinity for the %s: '%s'", thread_label,
-                  affinity_result.second.c_str());
-    }
-  }
-
-  if (!realtime_tools::configure_sched_fifo(thread_priority))
-  {
-    RCLCPP_WARN(cm->get_logger(),
-                "Could not enable FIFO RT scheduling policy for the %s: error <%i>(%s). See "
-                "[https://control.ros.org/master/doc/ros2_control/controller_manager/doc/userdoc.html] "
-                "for details on how to enable realtime scheduling.",
-                thread_label, errno, strerror(errno));
-  }
-  else
-  {
-    RCLCPP_INFO(cm->get_logger(), "Successfully set up FIFO RT scheduling policy for the %s with priority %i.",
-                thread_label, thread_priority);
-  }
-}
-
 }  // namespace
 
 int main(int argc, char** argv)
@@ -128,7 +85,8 @@ int main(int argc, char** argv)
 #endif
     };
 
-    apply_realtime_thread_settings(cm, thread_priority, "controller manager read/update/write thread");
+    mujoco_ros2_control::apply_realtime_thread_settings(cm, thread_priority,
+                                                        "controller manager read/update/write thread");
 
     // CHANGED FROM UPSTREAM
     // We must wait for the clock to be running, which requires the simulation to have started so that the
@@ -165,30 +123,6 @@ int main(int argc, char** argv)
       const auto wall_measured_period = current_wall_time - previous_wall_time;
       previous_wall_time = current_wall_time;
 
-      // Sim-time equivalent of the wall-clock overrun check below (which never fires here, since
-      // use_sim_time is true); wall_measured_period tells apart a late wakeup of this thread from
-      // the sim clock itself having jumped.
-      if (use_sim_time)
-      {
-        const double measured_period_ms = measured_period.seconds() * 1000.0;
-        const double wall_measured_period_ms = std::chrono::duration<double, std::milli>(wall_measured_period).count();
-        const double nominal_period_ms = std::chrono::duration<double, std::milli>(period).count();
-        if (measured_period_ms > 1.5 * nominal_period_ms)
-        {
-          const bool wall_clock_also_late = wall_measured_period_ms > 1.5 * nominal_period_ms;
-          RCLCPP_WARN(cm->get_logger(),
-                      "Control loop cycle: sim-time period %.3f ms (~%.1fx nominal %.3f ms) while wall-clock "
-                      "period was %.3f ms - %s",
-                      measured_period_ms, measured_period_ms / nominal_period_ms, nominal_period_ms,
-                      wall_measured_period_ms,
-                      wall_clock_also_late ?
-                          "this thread itself woke up late (its own scheduling is the bottleneck)." :
-                          "this thread woke up on its normal wall-clock cadence; the sim clock it read had "
-                          "already jumped ahead (check /clock subscription delivery on the executor thread, "
-                          "not this loop's scheduling).");
-        }
-      }
-
       // execute update loop
       cm->read(get_cm_now(cm), measured_period);
       cm->update(get_cm_now(cm), measured_period);
@@ -197,6 +131,19 @@ int main(int argc, char** argv)
       // wait until we hit the end of the period
       if (use_sim_time)
       {
+        // Sim-time equivalent of the overrun check: flags this thread itself waking up late.
+        // Also requires measured_period (sim time) to have skipped a cycle, so a paused sim
+        // doesn't trigger a false positive.
+        const double measured_period_ms = measured_period.seconds() * 1000.0;
+        const double wall_measured_period_ms = std::chrono::duration<double, std::milli>(wall_measured_period).count();
+        const double nominal_period_ms = std::chrono::duration<double, std::milli>(period).count();
+        if (measured_period_ms > 1.5 * nominal_period_ms && wall_measured_period_ms > 1.5 * nominal_period_ms)
+        {
+          RCLCPP_WARN_THROTTLE(cm->get_logger(), *cm->get_clock(), 1000,
+                               "Control loop cycle took %.3f ms (wall-clock, ~%.1fx nominal %.3f ms)",
+                               wall_measured_period_ms, wall_measured_period_ms / nominal_period_ms, nominal_period_ms);
+        }
+
         try
         {
           // `sleep_until` may throw if sim time stops (e.g., simulation shutdown).
@@ -234,7 +181,8 @@ int main(int argc, char** argv)
 
   // Services cm's /clock subscription, which cm_thread's sim-time wakeup is gated on - needs RT
   // priority too, or cm_thread stays SCHED_FIFO for nothing (see apply_realtime_thread_settings()).
-  apply_realtime_thread_settings(cm, thread_priority, "executor thread (services /clock and other subscriptions)");
+  mujoco_ros2_control::apply_realtime_thread_settings(cm, thread_priority,
+                                                      "executor thread (services /clock and other subscriptions)");
 
   executor->add_node(cm);
   executor->spin();
