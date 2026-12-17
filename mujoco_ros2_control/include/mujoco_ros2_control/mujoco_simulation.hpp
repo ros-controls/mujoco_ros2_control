@@ -168,7 +168,7 @@ public:
    * running headless). It also sets up required publishers and services using the provided node.
    */
   bool initialize(rclcpp::Node::SharedPtr node, const std::string& model_path, const std::string& mujoco_model_topic,
-                  double sim_speed_factor, bool headless);
+                  double sim_speed_factor, bool headless, const std::string& camera_tracked_body);
 
   /**
    * @brief Apply a keyframe to the simulation by name.
@@ -227,6 +227,16 @@ public:
   mjData* data()
   {
     return mj_data_;
+  }
+
+  /**
+   * @brief Accessor for the viewer camera.
+   *
+   * The Simulate app holds a reference to this camera, so it reflects the live view state.
+   */
+  const mjvCamera& camera() const
+  {
+    return cam_;
   }
 
   /**
@@ -381,6 +391,15 @@ private:
   void physics_loop();
 
   /**
+   * @brief Point the viewer camera at `camera_tracked_body_`, if one was requested.
+   *
+   * Must run after the model has been handed to the Simulate app: `LoadOnRenderThread` calls
+   * `AlignAndScaleView`, which resets the camera to the default free camera on every new model.
+   * Leaves the free camera in place if the body name does not resolve.
+   */
+  void apply_tracking_camera();
+
+  /**
    * @brief Publish the current sim time to /clock.
    */
   void publish_clock();
@@ -465,6 +484,14 @@ private:
    */
   void apply_joint_state_overrides(const sensor_msgs::msg::JointState& joint_state);
 
+  /**
+   * Zero pending_steps_, mark any in-flight step as aborted, and wake a blocked step_simulation_callback.
+   * Safe to call when nothing is pending. Takes steps_cv_mutex_, so it must not be called while holding it.
+   * @param diverged true to report the abort as a divergence (step_diverged_), false as an interruption
+   *                 (steps_interrupted_).
+   */
+  void abort_pending_steps(bool diverged);
+
   // Service callbacks
   void reset_world_callback(const std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Request> request,
                             std::shared_ptr<mujoco_ros2_control_msgs::srv::ResetWorld::Response> response);
@@ -544,6 +571,9 @@ private:
   mjvOption opt_;
   mjvPerturb pert_;
 
+  // Name of the body the viewer camera tracks at startup. Empty leaves the default free camera.
+  std::string camera_tracked_body_;
+
   // Speed scaling parameter. if set to >0 then we ignore the value set in the simulate app and instead
   // attempt to loop at whatever this is set to. If this is <0, then we use the value from the app.
   double sim_speed_factor_{ -1.0 };
@@ -589,6 +619,8 @@ private:
 
   // Pending steps to execute while paused, and synchronization for blocking callers
   std::atomic<uint32_t> pending_steps_{ 0 };
+  // This will be set on an abort and cleared before each paused step
+  std::atomic<bool> step_aborted_{ false };
   std::atomic<bool> step_diverged_{ false };
   std::atomic<bool> steps_interrupted_{ false };
   std::atomic<bool> keyboard_step_requested_{ false };

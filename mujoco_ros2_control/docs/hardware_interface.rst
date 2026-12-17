@@ -41,6 +41,16 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: name of a body for the viewer camera to track on startup. When set, the
+            camera starts in tracking mode instead of the default free camera. -->
+       <param name="camera_tracked_body">base_link</param>
+
+       <!-- Optional: how position PID controllers (from pids_config_file) compute their derivative term.
+            "derivative_on_error" (default) lets the PID controller differentiate the position error itself
+            from successive samples; "derivative_on_measurement" instead feeds it the negated feedback velocity
+            directly. Velocity PID is unaffected either way. -->
+       <param name="position_pid_type">derivative_on_error</param>
+
        <!-- Optional: name of a MuJoCo free joint whose odometry is published as a
             nav_msgs/Odometry message. -->
        <param name="odom_free_joint_name">floating_base_joint</param>
@@ -71,6 +81,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``headless``
      - bool
      - ``false``
+   * - ``position_pid_type``
+     - string
+     - ``derivative_on_error``
    * - ``sim_speed_factor``
      - double
      - ``-1`` (use the rate requested from the App window)
@@ -80,6 +93,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``override_start_position_file``
      - string
      - empty (not used)
+   * - ``camera_tracked_body``
+     - string
+     - empty (default free camera)
    * - ``odom_free_joint_name``
      - string
      - ``floating_base_joint``
@@ -203,6 +219,43 @@ integrated-velocity dynamics.
 .. note::
 
    The ``torque`` and ``force`` command/state interfaces are semantically equivalent to ``effort`` and map to the same underlying data in the sim.
+
+.. _joint_state_noise:
+
+Joint State Noise
+~~~~~~~~~~~~~~~~~
+
+The MJCF standard has no attribute for joint-level noise, so each exported state interface takes its
+standard deviation directly as a ``ros2_control`` joint parameter: ``position_noise_stddev``, ``velocity_noise_stddev``,
+and ``effort_noise_stddev``. Each defaults to ``0`` (disabled) and is independent — set only the ones you need:
+
+.. code-block:: xml
+
+   <joint name="joint1">
+     <command_interface name="position"/>
+     <state_interface name="position"/>
+     <state_interface name="velocity"/>
+     <state_interface name="effort"/>
+     <param name="position_noise_stddev">0.001</param>
+     <param name="velocity_noise_stddev">0.01</param>
+     <param name="effort_noise_stddev">0.5</param>
+     <!-- "gaussian" (default) or "uniform", shared by all three fields above -->
+     <param name="noise_distribution">gaussian</param>
+   </joint>
+
+As with :ref:`sensor noise <sensor_noise>`, noise is applied on every ``read()`` using its own RNG per
+``ros2_control`` joint (seeded from ``std::random_device``; there is no seed parameter), and
+``noise_distribution`` chooses the shape (``uniform`` draws from ``[-stddev*sqrt(3), stddev*sqrt(3)]``, so its
+true standard deviation still matches the configured value). It only perturbs the exported
+``HW_IF_POSITION``/``HW_IF_VELOCITY``/``HW_IF_EFFORT`` state read by controllers and broadcasters — MuJoCo's own
+``qpos``/``qvel``/``qfrc_actuator`` are never written to directly.
+
+.. note::
+
+   ``position_noise_stddev`` and ``velocity_noise_stddev`` affect the built-in mujoco_ros2_control position/velocity
+   PIDs if they are used - the noisy values get fed into those controllers, so the resulting control value is affected
+   in that case. ``effort_noise_stddev`` does not affect anything about the mujoco side of the simulation directly, but
+   shows up on ros2_control state interfaces.
 
 .. _plugin_actuators:
 

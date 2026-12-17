@@ -293,6 +293,45 @@ TEST_F(HeadlessInitTest, RosParameterOverridesUrdfParameter)
   rclcpp::init(0, nullptr);
 }
 
+// camera_tracked_body can be set as a ROS parameter on the simulator node, without touching the URDF.
+TEST_F(HeadlessInitTest, CameraTrackedBodyFromRosParameter)
+{
+  rclcpp::shutdown();
+  const char* argv[] = { "test", "--ros-args", "-p", "camera_tracked_body:=box2" };
+  rclcpp::init(4, argv);
+
+#if ROS_DISTRO_HUMBLE
+  ASSERT_EQ(interface_->on_init(hardware_info_), hardware_interface::CallbackReturn::SUCCESS);
+#else
+  hardware_interface::HardwareComponentInterfaceParams params;
+  params.hardware_info = hardware_info_;
+  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+#endif
+
+  mjModel* model = nullptr;
+  interface_->get_model(model);
+  ASSERT_NE(model, nullptr);
+  const int box2_id = mj_name2id(model, mjOBJ_BODY, "box2");
+  mj_deleteModel(model);
+  ASSERT_NE(box2_id, -1);
+
+  // The camera is set once the physics thread has loaded the model.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (interface_->get_camera().trackbodyid != box2_id && std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(interface_->get_camera().type, mjCAMERA_TRACKING);
+  EXPECT_EQ(interface_->get_camera().trackbodyid, box2_id);
+
+  rclcpp_lifecycle::State inactive_state(0, "inactive");
+  interface_->on_deactivate(inactive_state);
+  interface_.reset();
+
+  rclcpp::shutdown();
+  rclcpp::init(0, nullptr);
+}
+
 TEST(SimDisplayTextTest, ComposesAllRowsWhenRunning)
 {
   const auto [title, content] = mujoco_ros2_control::compose_sim_display_text(
