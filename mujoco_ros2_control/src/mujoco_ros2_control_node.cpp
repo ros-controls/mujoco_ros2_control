@@ -234,7 +234,7 @@ int main(int argc, char** argv)
 
   // Services cm's /clock subscription, which cm_thread's sim-time wakeup is gated on - needs RT
   // priority too, or cm_thread stays SCHED_FIFO for nothing (see apply_realtime_thread_settings()).
-  // apply_realtime_thread_settings(cm, thread_priority, "executor thread (services /clock and other subscriptions)");
+  apply_realtime_thread_settings(cm, thread_priority, "executor thread (services /clock and other subscriptions)");
 
   executor->add_node(cm);
   executor->spin();
