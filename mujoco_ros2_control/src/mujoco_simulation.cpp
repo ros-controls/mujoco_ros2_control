@@ -1698,10 +1698,10 @@ void MujocoSimulation::physics_loop()
             // multi-step jump in control_state_ instead of the usual single-step update.
             if (catchup_step_count > 1)
             {
-              RCLCPP_WARN(get_logger(),
-                          "Physics loop caught up with %d mj_step() calls in a single iteration (wall-clock "
-                          "%.3f ms).",
-                          catchup_step_count, Seconds(currentCPU - startCPU).count() * 1000.0);
+              RCLCPP_WARN_THROTTLE(get_logger(), *node_->get_clock(), 1000,
+                                   "Physics loop caught up with %d mj_step() calls in a single iteration (wall-clock "
+                                   "%.3f ms).",
+                                   catchup_step_count, Seconds(currentCPU - startCPU).count() * 1000.0);
             }
           }
 
