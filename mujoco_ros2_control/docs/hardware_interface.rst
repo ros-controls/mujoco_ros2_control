@@ -146,6 +146,43 @@ It is the same executable and accepts the same parameters as the upstream node:
    The custom node can be removed after the next ``ros2_control`` upstream release, which will include
    the required changes.
 
+Realtime Scheduling
+~~~~~~~~~~~~~~~~~~~
+
+Two main threads handle timing: the controller manager's read/update/write loop, and the MuJoCo
+physics loop. They run on different nodes in the same process, so each is tuned independently with
+``thread_priority`` (int, SCHED_FIFO priority 0-99) and ``cpu_affinity`` (int, or a list of ints) ROS
+parameters set on the node that owns it:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 35 30
+
+   * - Thread
+     - Node
+     - Default if unset
+   * - Controller manager read/update/write loop
+     - ``controller_manager``
+     - priority 50, no CPU pinning
+   * - MuJoCo physics loop
+     - ``mujoco_ros2_control_node``
+     - priority 50, no CPU pinning
+
+.. code-block:: yaml
+
+   controller_manager:
+     ros__parameters:
+       thread_priority: 40
+       cpu_affinity: [2, 3]
+
+   mujoco_ros2_control_node:
+     ros__parameters:
+       thread_priority: 60
+       cpu_affinity: [0, 1]
+
+See ``apply_realtime_thread_settings()`` in
+`realtime_utils.hpp <../include/mujoco_ros2_control/realtime_utils.hpp>`_ for the implementation.
+
 Joints
 ------
 
