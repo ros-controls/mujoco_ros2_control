@@ -141,7 +141,7 @@ int main(int argc, char ** argv)
           const double measured_period_ms = measured_period.seconds() * 1000.0;
           const double wall_measured_period_ms = std::chrono::duration<double, std::milli>(wall_measured_period).count();
           const double nominal_period_ms = std::chrono::duration<double, std::milli>(period).count();
-          if (measured_period_ms > 1.5 * nominal_period_ms && wall_measured_period_ms > 1.5 * nominal_period_ms)
+          if (manage_overruns && measured_period_ms > 1.5 * nominal_period_ms && wall_measured_period_ms > 1.5 * nominal_period_ms)
           {
             RCLCPP_WARN_THROTTLE(cm->get_logger(), *cm->get_clock(), 1000,
                                 "Control loop cycle took %.3f ms (wall-clock, ~%.1fx nominal %.3f ms)",

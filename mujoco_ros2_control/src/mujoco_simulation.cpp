@@ -1521,6 +1521,8 @@ void MujocoSimulation::physics_loop()
   // Track previous simulation time to detect UI-triggered resets
   mjtNum prevSimTime = 0;
 
+  const bool manage_overruns = node_->get_parameter_or<bool>("overruns.manage", true);
+
   // run until asked to exit
   while (!sim_->exitrequest.load())
   {
@@ -1695,7 +1697,7 @@ void MujocoSimulation::physics_loop()
 
             // more than one step here means the control loop's next read() will see a
             // multi-step jump in control_state_ instead of the usual single-step update.
-            if (catchup_step_count > 1)
+            if (manage_overruns && catchup_step_count > 1)
             {
               RCLCPP_WARN_THROTTLE(get_logger(), *node_->get_clock(), 1000,
                                    "Physics loop caught up with %d mj_step() calls in a single iteration (wall-clock "
