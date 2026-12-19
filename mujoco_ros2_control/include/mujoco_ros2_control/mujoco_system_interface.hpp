@@ -159,6 +159,14 @@ public:
   void get_data(mjData*& dest);
 
   /**
+   * @brief Returns a copy of the viewer camera.
+   *
+   * Reflects the camera set up from `camera_tracked_body` on startup, and the live view state when a GUI is running.
+   * @return The current viewer camera.
+   */
+  mjvCamera get_camera() const;
+
+  /**
    * @brief Sets the MuJoCo data to the provided value.
    *
    * This method locks the simulation mutex to ensure thread safety.
@@ -218,6 +226,14 @@ private:
    * state and command information of the actuator handles.
    */
   bool register_mujoco_actuators();
+
+  /**
+   * @brief Reads this joint's noise stddev/distribution params into `actuator_data` for read() to use.
+   *
+   * Noise only perturbs the exported HW_IF_POSITION/VELOCITY/EFFORT states, never MuJoCo's own qpos/qvel/
+   * qfrc_actuator. Missing/invalid params leave the corresponding stddev at 0.
+   */
+  void configure_actuator_noise(MuJoCoActuatorData& actuator_data) const;
 
   /**
    * @brief Loads actuator information into the HW interface.
@@ -434,6 +450,8 @@ private:
   bool override_urdf_joint_positions_{ false };
 
   std::string initial_keyframe_ = "";
+
+  bool position_pid_derivative_on_measurement_{ false };
 };
 
 }  // namespace mujoco_ros2_control

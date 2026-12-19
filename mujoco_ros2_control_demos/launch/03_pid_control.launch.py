@@ -33,6 +33,7 @@ Resources used:
 Usage:
     ros2 launch mujoco_ros2_control_demos 03_pid_control.launch.py
     ros2 launch mujoco_ros2_control_demos 03_pid_control.launch.py headless:=true
+    ros2 launch mujoco_ros2_control_demos 03_pid_control.launch.py position_pid_type:=derivative_on_measurement
 """
 
 import os
@@ -63,6 +64,8 @@ def launch_setup(context, *args, **kwargs):
             " use_pid:=true",
             " headless:=",
             LaunchConfiguration("headless"),
+            " position_pid_type:=",
+            LaunchConfiguration("position_pid_type"),
             " use_mjcf_from_topic:=false",
             " use_transmissions:=false",
         ]
@@ -125,9 +128,18 @@ def generate_launch_description():
         description="Run simulation without visualization window",
     )
 
+    position_pid_type = DeclareLaunchArgument(
+        "position_pid_type",
+        default_value="derivative_on_error",
+        description="How position PID controllers compute their derivative term: "
+        "'derivative_on_error' or 'derivative_on_measurement'",
+        choices=["derivative_on_error", "derivative_on_measurement"],
+    )
+
     return LaunchDescription(
         [
             headless,
+            position_pid_type,
             OpaqueFunction(function=launch_setup),
         ]
     )
