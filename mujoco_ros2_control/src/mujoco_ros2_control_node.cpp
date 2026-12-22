@@ -111,9 +111,6 @@ int main(int argc, char ** argv)
       std::this_thread::sleep_for(period);
 
       std::chrono::steady_clock::time_point next_iteration_time{std::chrono::steady_clock::now()};
-      // Wall-clock time of the previous iteration, used below to tell this thread waking up late
-      // apart from a sim-clock jump caused by delivery lag on the executor thread.
-      auto previous_wall_time = std::chrono::steady_clock::now();
 
       while (rclcpp::ok())
       {
@@ -121,11 +118,6 @@ int main(int argc, char ** argv)
         auto const current_time = get_cm_now(cm);
         auto const measured_period = current_time - previous_time;
         previous_time = current_time;
-
-        // DIAGNOSTIC: wall-clock period this iteration actually took, regardless of sim time.
-        const auto current_wall_time = std::chrono::steady_clock::now();
-        const auto wall_measured_period = current_wall_time - previous_wall_time;
-        previous_wall_time = current_wall_time;
 
         // execute update loop
         cm->read(get_cm_now(cm), measured_period);
@@ -135,17 +127,14 @@ int main(int argc, char ** argv)
         // wait until we hit the end of the period
         if (use_sim_time)
         {
-          // Sim-time equivalent of the overrun check: flags this thread itself waking up late.
-          // Also requires measured_period (sim time) to have skipped a cycle, so a paused sim
-          // doesn't trigger a false positive.
+          // Sim-time equivalent of the overrun check: flags the loop missing its sim-time cadence.
           const double measured_period_ms = measured_period.seconds() * 1000.0;
-          const double wall_measured_period_ms = std::chrono::duration<double, std::milli>(wall_measured_period).count();
           const double nominal_period_ms = std::chrono::duration<double, std::milli>(period).count();
-          if (manage_overruns && measured_period_ms > 1.5 * nominal_period_ms && wall_measured_period_ms > 1.5 * nominal_period_ms)
+          if (manage_overruns && measured_period_ms > 1.5 * nominal_period_ms)
           {
             RCLCPP_WARN_THROTTLE(cm->get_logger(), *cm->get_clock(), 1000,
-                                "Control loop cycle took %.3f ms (wall-clock, ~%.1fx nominal %.3f ms)",
-                                wall_measured_period_ms, wall_measured_period_ms / nominal_period_ms, nominal_period_ms);
+                                "Control loop cycle took %.2f ms (sim-time, ~%.1fx nominal %.3f ms)",
+                                measured_period_ms, measured_period_ms / nominal_period_ms, nominal_period_ms);
           }
 
           try
