@@ -73,7 +73,7 @@ int main(int argc, char ** argv)
   }
 
   RCLCPP_INFO(cm->get_logger(), "update rate is %d Hz", cm->get_update_rate());
-  const bool manage_overruns = cm->get_parameter_or<bool>("overruns.manage", true);
+  const bool manage_overruns = cm->get_parameter_or<bool>("overruns.manage", false);
   RCLCPP_INFO(
     cm->get_logger(), "Overruns handling is : %s", manage_overruns ? "enabled" : "disabled");
 
