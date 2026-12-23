@@ -460,7 +460,7 @@ static mjModel* loadModelFromTopic(rclcpp::Node::SharedPtr node, const std::stri
 
   // Try to get mujoco_model via topic
   auto mujoco_model_sub = node->create_subscription<std_msgs::msg::String>(
-      topic_name, qos_profile, [&](const std_msgs::msg::String::SharedPtr msg) {
+      topic_name, qos_profile, [&](const std_msgs::msg::String::ConstSharedPtr msg) {
         if (!msg->data.empty() && robot_description.empty())
           robot_description = msg->data;
       });
