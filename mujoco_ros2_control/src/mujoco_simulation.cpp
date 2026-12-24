@@ -40,6 +40,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <std_msgs/msg/string.hpp>
@@ -73,6 +74,9 @@ const int kErrorLength = 1024;           // load error string length
 constexpr auto kControlTimeout = 100ms;
 // How often /clock is repeated during that wait, in case the control loop missed the tick it is sleeping on
 constexpr auto kClockRepeatPeriod = 10ms;
+
+// The parts of the state on which the result of mj_step1() depends
+constexpr int kStartedStepState = mjSTATE_FULLPHYSICS | mjSTATE_EQ_ACTIVE | mjSTATE_MOCAP_POS | mjSTATE_MOCAP_QUAT;
 
 using Seconds = std::chrono::duration<double>;
 
@@ -1524,6 +1528,39 @@ void MujocoSimulation::wait_for_control(double sim_time)
   }
 }
 
+void MujocoSimulation::start_next_step()
+{
+  const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+  // RK4 evaluates the forces several times per step, so its steps cannot be split
+  if (control_gate_.is_open(mj_data_->time) || mj_model_->opt.integrator == mjINT_RK4)
+  {
+    return;
+  }
+  mj_step1(mj_model_, mj_data_);
+  started_step_state_.resize(static_cast<size_t>(mj_stateSize(mj_model_, kStartedStepState)));
+  mj_getState(mj_model_, mj_data_, started_step_state_.data(), kStartedStepState);
+  step_started_ = true;
+}
+
+void MujocoSimulation::step()
+{
+  apply_staged_control_inputs();
+  pre_step_callback_(mj_data_);
+
+  if (std::exchange(step_started_, false))
+  {
+    // The viewer, a service or a plugin may have changed the state since
+    current_state_.resize(started_step_state_.size());
+    mj_getState(mj_model_, mj_data_, current_state_.data(), kStartedStepState);
+    if (current_state_ == started_step_state_)
+    {
+      mj_step2(mj_model_, mj_data_);
+      return;
+    }
+  }
+  mj_step(mj_model_, mj_data_);
+}
+
 // simulate in background thread (while rendering in main thread)
 void MujocoSimulation::physics_loop()
 {
@@ -1557,6 +1594,7 @@ void MujocoSimulation::physics_loop()
 
     if (sim_->run || pending_steps_.load() > 0)
     {
+      start_next_step();
       wait_for_control(prevSimTime);
     }
 
@@ -1636,10 +1674,7 @@ void MujocoSimulation::physics_loop()
             syncSim = mj_data_->time;
             sim_->speed_changed = false;
 
-            apply_staged_control_inputs();
-            pre_step_callback_(mj_data_);
-            // run single step, let next iteration deal with timing
-            mj_step(mj_model_, mj_data_);
+            step();
 
             // Publish the per-step control state before the clock tick,
             // so consumers woken by this tick read state synchronous with that sim time.
@@ -1686,10 +1721,7 @@ void MujocoSimulation::physics_loop()
 #else
               sim_->InjectNoise(-1);
 #endif
-              apply_staged_control_inputs();
-              pre_step_callback_(mj_data_);
-              // call mj_step
-              mj_step(mj_model_, mj_data_);
+              step();
 
               // Publish the per-step control state before the clock tick (see above)
               publish_control_state();
@@ -1756,8 +1788,7 @@ void MujocoSimulation::physics_loop()
           if (pending_steps_.load() > 0 && control_gate_.is_open(mj_data_->time))
           {
             step_aborted_.store(false);
-            pre_step_callback_(mj_data_);
-            mj_step(mj_model_, mj_data_);
+            step();
             publish_control_state();
             publish_clock();
 

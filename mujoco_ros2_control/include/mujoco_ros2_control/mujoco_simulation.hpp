@@ -471,6 +471,21 @@ private:
   void apply_tracking_camera();
 
   /**
+   * @brief Computes the half of the next step that does not depend on the command, unless the command is already there.
+   *
+   * Called before waiting for the control loop, so that this work is done by the time the command arrives.
+   */
+  void start_next_step();
+
+  /**
+   * @brief Steps the simulation once with the staged command. Assumes the sim mutex is held.
+   *
+   * Finishes the step begun by start_next_step() if the state has not changed since. The result is the same as that of
+   * mj_step() in any case.
+   */
+  void step();
+
+  /**
    * @brief Publish the current sim time to /clock.
    */
   void publish_clock();
@@ -714,6 +729,11 @@ private:
 
   // Callback run immediately before every mj_step(), defaults to nothing.
   PreStepCallback pre_step_callback_{ [](mjData* /*data*/) {} };
+
+  // Step begun by start_next_step(), and the state from which it was computed
+  bool step_started_{ false };
+  std::vector<mjtNum> started_step_state_;
+  std::vector<mjtNum> current_state_;
 };
 
 }  // namespace mujoco_ros2_control

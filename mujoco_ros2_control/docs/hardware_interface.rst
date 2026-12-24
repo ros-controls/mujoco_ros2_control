@@ -163,6 +163,10 @@ After every step the physics publishes ``/clock`` and also updates the clock of 
 wakes the control loop without waiting for the topic. At the end of a control period the physics waits until ``write()``
 has staged the next command. This works with any control node that uses simulation time.
 
+While the control loop computes the command, the physics already computes the part of the next step that does not depend on
+it. The result is identical to a plain ``mj_step()``. Models with the RK4 integrator, and simulations with a plugin that
+changes the state in ``pre_step()``, compute the whole step after the command has arrived.
+
 As a consequence, a control loop that needs longer than its period slows the simulation down instead of missing cycles.
 If the control loop is silent for more than 100 ms (wall time), a warning is logged and the simulation runs freely until
 the next command. The simulation also runs freely until the first command arrives.

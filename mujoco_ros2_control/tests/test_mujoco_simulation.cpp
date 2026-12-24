@@ -589,6 +589,72 @@ TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
   EXPECT_TRUE(wait_until([&]() { return sim_->step_count() > before + 100; })) << "The simulation is stuck";
 }
 
+// The physics may compute the part of a step that does not depend on the command while it waits for the command. The
+// result must be the same as that of a plain mj_step(), whatever the integrator and the plugins do.
+TEST_F(MujocoSimulationTest, SynchronizedStepsMatchPlainSteps)
+{
+  const auto swing = [](mjData* data) { data->qpos[0] = std::sin(10.0 * data->time); };
+  for (const int integrator : { mjINT_EULER, mjINT_RK4, mjINT_IMPLICITFAST })
+  {
+    for (const bool plugin_moves_joint : { false, true })
+    {
+      SCOPED_TRACE("integrator " + std::to_string(integrator) + (plugin_moves_joint ? " with plugin" : ""));
+      sim_ = std::make_unique<mujoco_ros2_control::MujocoSimulation>();
+      ASSERT_TRUE(initialize_sim());
+      const_cast<mjModel*>(sim_->model())->opt.integrator = integrator;
+      const double timestep = sim_->model()->opt.timestep;
+      sim_->set_control_period(timestep);
+      if (plugin_moves_joint)
+      {
+        sim_->set_pre_step_callback(swing);
+      }
+
+      mjData* control = nullptr;
+      sim_->copy_physics_data(control);
+      mjData* expected = mj_makeData(sim_->model());
+      mujoco_ros2_control::MujocoSimulation::ControlState state;
+      const auto step_with_command = [&](double command) {
+        control->ctrl[0] = command;
+        const double start = state.time;
+        sim_->apply_control_data(control);
+        sim_->control_step_done(state.time);
+        return wait_until(
+            [&]() {
+              sim_->copy_control_state(state);
+              return state.time > start + 0.5 * timestep;
+            },
+            std::chrono::seconds(1), std::chrono::milliseconds(1));
+      };
+      sim_->start_physics_thread();
+      ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > 10; }));
+      sim_->copy_control_state(state);
+      ASSERT_TRUE(step_with_command(0.0));
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      sim_->copy_control_state(state);
+
+      mju_copy(expected->qpos, state.qpos.data(), static_cast<int>(sim_->model()->nq));
+      mju_copy(expected->qvel, state.qvel.data(), static_cast<int>(sim_->model()->nv));
+      expected->time = state.time;
+      for (int i = 0; i < 100; ++i)
+      {
+        expected->ctrl[0] = 5.0 * std::cos(0.1 * i);
+        if (plugin_moves_joint)
+        {
+          swing(expected);
+        }
+        mj_step(sim_->model(), expected);
+        ASSERT_TRUE(step_with_command(expected->ctrl[0]));
+        ASSERT_NEAR(state.time, expected->time, TEST_TOLERANCE);
+        ASSERT_NEAR(state.qpos[0], expected->qpos[0], 1e-9) << "after step " << i;
+        ASSERT_NEAR(state.qvel[0], expected->qvel[0], 1e-9) << "after step " << i;
+      }
+      mj_deleteData(control);
+      mj_deleteData(expected);
+      sim_->shutdown();
+    }
+  }
+}
+
 TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)
 {
   // Ensures that shutdowns are clean even if there are pending steps in the physics simulation loop.
