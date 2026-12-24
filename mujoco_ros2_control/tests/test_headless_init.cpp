@@ -135,6 +135,17 @@ protected:
   hardware_interface::HardwareInfo hardware_info_;
   std::shared_ptr<mujoco_ros2_control::MujocoSystemInterface> interface_;
 
+  hardware_interface::CallbackReturn initialize_interface()
+  {
+#if ROS_DISTRO_HUMBLE
+    return interface_->on_init(hardware_info_);
+#else
+    hardware_interface::HardwareComponentInterfaceParams params;
+    params.hardware_info = hardware_info_;
+    return interface_->on_init(params);
+#endif
+  }
+
   double sim_time()
   {
     mjData* data = nullptr;
@@ -276,23 +287,21 @@ TEST_F(HeadlessInitTest, SpeedFactorParamInitialization)
 TEST_F(HeadlessInitTest, PhysicsWaitsForWrite)
 {
   hardware_info_.rw_rate = 100;  // 5 steps of 2 ms
-  hardware_interface::HardwareComponentInterfaceParams params;
-  params.hardware_info = hardware_info_;
-  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
 
   const rclcpp::Time time(0, 0, RCL_ROS_TIME);
   const rclcpp::Duration period(std::chrono::milliseconds(10));
-  double previous = 0.0;
-  for (int i = 0; i < 5; ++i)
-  {
+  const auto run_cycle = [&]() {
     interface_->read(time, period);
     interface_->write(time, period);
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
-    const double current = sim_time();
-    if (i > 0)
-    {
-      EXPECT_NEAR(current - previous, 0.01, 1e-9) << "in cycle " << i;
-    }
+    return sim_time();
+  };
+  double previous = run_cycle();  // Catches a running simulation
+  for (int i = 0; i < 4; ++i)
+  {
+    const double current = run_cycle();
+    EXPECT_NEAR(current - previous, 0.01, 1e-9) << "in cycle " << i;
     previous = current;
   }
 }
@@ -313,9 +322,7 @@ TEST_F(HeadlessInitTest, PidAcceptsNegativePeriod)
   joint.command_interfaces[0].name = "velocity";
   joint.state_interfaces = joint.command_interfaces;
   hardware_info_.joints.push_back(joint);
-  hardware_interface::HardwareComponentInterfaceParams params;
-  params.hardware_info = hardware_info_;
-  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
   std::filesystem::remove(gains_path);
   const auto commands = interface_->on_export_command_interfaces();
   ASSERT_EQ(interface_->perform_command_mode_switch({ "hinge/velocity" }, {}), hardware_interface::return_type::OK);
@@ -329,9 +336,7 @@ TEST_F(HeadlessInitTest, SyncWithControlCanBeDisabled)
 {
   hardware_info_.rw_rate = 100;
   hardware_info_.hardware_parameters["sync_with_control"] = "false";
-  hardware_interface::HardwareComponentInterfaceParams params;
-  params.hardware_info = hardware_info_;
-  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
 
   const rclcpp::Duration period(std::chrono::milliseconds(10));
   interface_->read(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
