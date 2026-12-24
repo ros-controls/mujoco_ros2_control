@@ -297,6 +297,34 @@ TEST_F(HeadlessInitTest, PhysicsWaitsForWrite)
   }
 }
 
+// The period comes from a clock that also follows the /clock topic, so it can be negative when a message arrives late.
+TEST_F(HeadlessInitTest, PidAcceptsNegativePeriod)
+{
+  const std::string gains_path = "/tmp/test_headless_init_pid.yaml";
+  std::ofstream(gains_path) << "/**:\n  ros__parameters:\n    pid_gains.velocity.hinge: {p: 2.0, i: 0.0, d: 0.0}\n";
+  std::ofstream(test_model_path_)
+      << R"(<mujoco><worldbody><body><joint name="hinge"/><geom size="0.1"/></body></worldbody>
+<actuator><motor name="motor" joint="hinge"/></actuator></mujoco>)";
+  hardware_info_.hardware_parameters["pids_config_file"] = gains_path;
+  hardware_interface::ComponentInfo joint;
+  joint.name = "hinge";
+  joint.type = "joint";
+  joint.command_interfaces.resize(1);
+  joint.command_interfaces[0].name = "velocity";
+  joint.state_interfaces = joint.command_interfaces;
+  hardware_info_.joints.push_back(joint);
+  hardware_interface::HardwareComponentInterfaceParams params;
+  params.hardware_info = hardware_info_;
+  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+  std::filesystem::remove(gains_path);
+  const auto commands = interface_->on_export_command_interfaces();
+  ASSERT_EQ(interface_->perform_command_mode_switch({ "hinge/velocity" }, {}), hardware_interface::return_type::OK);
+
+  const rclcpp::Time time(0, 0, RCL_ROS_TIME);
+  interface_->read(time, rclcpp::Duration(0, 0));
+  EXPECT_NO_THROW(interface_->write(time, rclcpp::Duration(std::chrono::milliseconds(-1))));
+}
+
 TEST_F(HeadlessInitTest, SyncWithControlCanBeDisabled)
 {
   hardware_info_.rw_rate = 100;

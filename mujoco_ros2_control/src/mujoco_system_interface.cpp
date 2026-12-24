@@ -1266,6 +1266,9 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
   // are staged with their current values rather than a possibly stale snapshot.
   mju_copy(control_data->ctrl, control_state_.ctrl.data(), static_cast<int>(control_state_.ctrl.size()));
 
+  // The clock behind the period can be set back by a late /clock message, and the PIDs throw on a negative period
+  const rclcpp::Duration pid_period = std::max(period, rclcpp::Duration(0, 0));
+
   // Update control data based on the latest readings
   for (auto& actuator : mujoco_actuator_data_)
   {
@@ -1284,11 +1287,11 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
       {
         const double error_dot = -actuator.velocity_interface.state_;
         control_data->ctrl[actuator.mj_actuator_id] =
-            pid_compute_command_with_error_dot(actuator.pos_pid, error, error_dot, period);
+            pid_compute_command_with_error_dot(actuator.pos_pid, error, error_dot, pid_period);
       }
       else
       {
-        control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.pos_pid, error, period);
+        control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.pos_pid, error, pid_period);
       }
     }
     else if (actuator.is_velocity_control_enabled)
@@ -1298,7 +1301,7 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     else if (actuator.is_velocity_pid_control_enabled)
     {
       const double error = actuator.velocity_interface.command_ - actuator.velocity_interface.state_;
-      control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.vel_pid, error, period);
+      control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.vel_pid, error, pid_period);
     }
     else if (actuator.is_effort_control_enabled)
     {
