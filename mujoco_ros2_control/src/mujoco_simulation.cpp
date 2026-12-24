@@ -1551,18 +1551,23 @@ void MujocoSimulation::step()
   apply_staged_control_inputs();
   pre_step_callback_(mj_data_);
 
-  if (std::exchange(step_started_, false))
+  bool can_finish_step = std::exchange(step_started_, false);
+  if (can_finish_step)
   {
     // The viewer, a service or a plugin may have changed the state since
     current_state_.resize(started_step_state_.size());
     mj_getState(mj_model_, mj_data_, current_state_.data(), kStartedStepState);
-    if (current_state_ == started_step_state_)
-    {
-      mj_step2(mj_model_, mj_data_);
-      return;
-    }
+    can_finish_step = current_state_ == started_step_state_;
   }
-  mj_step(mj_model_, mj_data_);
+  if (can_finish_step)
+  {
+    mj_step2(mj_model_, mj_data_);
+  }
+  else
+  {
+    mj_step(mj_model_, mj_data_);
+  }
+  mj_data_->time = nearest_step_time(mj_data_->time, mj_model_->opt.timestep);
 }
 
 // simulate in background thread (while rendering in main thread)
@@ -1878,7 +1883,7 @@ bool MujocoSimulation::update_control_clock(const rclcpp::Time& time)
 
 void MujocoSimulation::publish_clock()
 {
-  const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time, mj_model_->opt.timestep);
+  const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time);
 
   // Limit the rate on average, so that a step that comes slightly early at normal speed keeps its message
   const auto now = std::chrono::steady_clock::now();

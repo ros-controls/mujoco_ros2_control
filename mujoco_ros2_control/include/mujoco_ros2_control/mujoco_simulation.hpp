@@ -93,21 +93,30 @@ inline std::chrono::steady_clock::time_point physics_loop_wake_time(std::chrono:
 }
 
 /**
- * @brief Converts simulation time to a ROS time, rounded to the nearest nanosecond.
+ * @brief Removes the rounding error from the sim time after a step.
  *
- * mjData::time is a sum of timesteps, so its rounding error grows. The error is removed first. Otherwise, a control period
- * would now and then appear one nanosecond too short, and a control loop that sleeps for a full period would miss it.
+ * MuJoCo adds the timestep to mjData::time in every step, so the error of the sum grows. A control period would then
+ * now and then appear one nanosecond too short, and a control loop that sleeps for a full period would miss it.
  *
  * @param sim_time Simulation time (mjData::time) in seconds.
  * @param timestep Physics timestep in seconds.
- * @return The equivalent time on the ROS clock.
+ * @return The nearest multiple of @p timestep, or @p sim_time if it lies between two steps, e.g. after loading a state.
  */
-inline rclcpp::Time sim_time_to_ros(double sim_time, double timestep)
+inline double nearest_step_time(double sim_time, double timestep)
 {
   const double step_time = std::round(sim_time / timestep) * timestep;
-  // A loaded state can lie between two steps
-  const bool is_step_time = std::abs(step_time - sim_time) < 0.01 * timestep;
-  return rclcpp::Time(static_cast<int64_t>(std::llround((is_step_time ? step_time : sim_time) * 1e9)), RCL_ROS_TIME);
+  return std::abs(step_time - sim_time) < 0.01 * timestep ? step_time : sim_time;
+}
+
+/**
+ * @brief Converts simulation time to a ROS time, rounded to the nearest nanosecond.
+ *
+ * @param sim_time Simulation time (mjData::time) in seconds.
+ * @return The equivalent time on the ROS clock.
+ */
+inline rclcpp::Time sim_time_to_ros(double sim_time)
+{
+  return rclcpp::Time(static_cast<int64_t>(std::llround(sim_time * 1e9)), RCL_ROS_TIME);
 }
 
 /**
@@ -389,7 +398,7 @@ public:
   }
 
   /**
-   * @brief Sets the clock that the control loop sleeps on, to update it directly after every step.
+   * @brief Sets the clock that the control loop sleeps on, to update it directly after the steps that send no /clock message.
    *
    * This wakes the control loop without the round trip through the /clock topic. The clock is only updated while it
    * uses simulation time.
@@ -488,7 +497,7 @@ private:
    * @brief Steps the simulation once with the staged command. Assumes the sim mutex is held.
    *
    * Finishes the step begun by start_next_step() if the state has not changed since. The result is the same as that of
-   * mj_step() in any case.
+   * mj_step() in any case, except that the sim time does not accumulate rounding errors.
    */
   void step();
 

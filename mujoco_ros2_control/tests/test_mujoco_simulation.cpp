@@ -94,25 +94,25 @@ void write_test_model()
 constexpr double TEST_TOLERANCE = 1e-9;
 }  // namespace
 
-TEST(SimTimeToRos, ControlPeriodsNeverAppearShorterInALongRun)
+TEST(SimTime, StepsAreExactlyOneTimestepApartInALongRun)
 {
   const double timestep = 0.0005;
-  double sim_time = 0.0;
-  int64_t previous = 0;
-  int short_periods = 0;
+  double sim_time = 20000.0;
+  int64_t previous = mujoco_ros2_control::sim_time_to_ros(sim_time).nanoseconds();
+  int wrong_periods = 0;
   for (int i = 0; i < 2000000; ++i)
   {
-    sim_time += timestep;
-    const int64_t now = mujoco_ros2_control::sim_time_to_ros(sim_time, timestep).nanoseconds();
-    short_periods += now - previous < 500000;
+    sim_time = mujoco_ros2_control::nearest_step_time(sim_time + timestep, timestep);
+    const int64_t now = mujoco_ros2_control::sim_time_to_ros(sim_time).nanoseconds();
+    wrong_periods += now - previous != 500000;
     previous = now;
   }
-  EXPECT_EQ(short_periods, 0);
+  EXPECT_EQ(wrong_periods, 0);
 }
 
-TEST(SimTimeToRos, KeepsATimeBetweenTwoSteps)
+TEST(SimTime, KeepsATimeBetweenTwoSteps)
 {
-  EXPECT_EQ(mujoco_ros2_control::sim_time_to_ros(1.0007, 0.002).nanoseconds(), 1000700000);
+  EXPECT_EQ(mujoco_ros2_control::nearest_step_time(1.0007, 0.002), 1.0007);
 }
 
 TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)
@@ -133,22 +133,6 @@ TEST(PhysicsLoopSleep, WakesWhenTheNextStepIsDue)
   EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(300)), now + microseconds(300));
   // Capped so that pause, exit and speed changes are noticed quickly
   EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(5000)), now + microseconds(1000));
-}
-
-// Truncating instead of rounding publishes some ticks 1 ns early, so that a control loop sleeping until
-// exactly one period later misses the tick.
-TEST(SimTimeConversion, ConsecutiveTicksAreExactlyOneTimestepApart)
-{
-  using mujoco_ros2_control::sim_time_to_ros;
-  double sim_time = 0.0;
-  int64_t previous = 0;
-  for (int i = 0; i < 100000; ++i)
-  {
-    sim_time += 0.0005;
-    const int64_t current = sim_time_to_ros(sim_time, 0.002).nanoseconds();
-    ASSERT_EQ(current - previous, 500000) << "at step " << i;
-    previous = current;
-  }
 }
 
 TEST(ControlGate, StaysOpenUntilTheFirstCommand)
@@ -507,6 +491,19 @@ TEST_F(MujocoSimulationTest, PauseStepUnpause)
   ASSERT_TRUE(set_paused(false));
   ASSERT_TRUE(wait_until([&]() { return sim_->data()->time > time_after_step; }))
       << "Time should advance after unpausing";
+}
+
+TEST_F(MujocoSimulationTest, SimTimeDoesNotAccumulateRoundingErrors)
+{
+  ASSERT_TRUE(sim_->initialize(node_, kTestModelPath, "/mujoco_robot_description", 20.0, true, ""));
+  sim_->start_physics_thread();
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  ASSERT_TRUE(wait_until([&]() {
+    sim_->copy_control_state(state);
+    return state.time > 5.0;
+  }));
+  const double timestep = sim_->model()->opt.timestep;
+  EXPECT_EQ(state.time, std::round(state.time / timestep) * timestep);
 }
 
 // The physics must neither skip ahead of the control loop nor stop short of the end of the period.
