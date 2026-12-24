@@ -41,6 +41,10 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: keep the physics in step with the control loop, so that every control period is simulated with the
+            command computed for it. Defaults to true. -->
+       <param name="sync_with_control">true</param>
+
        <!-- Optional: name of a body for the viewer camera to track on startup. When set, the
             camera starts in tracking mode instead of the default free camera. -->
        <param name="camera_tracked_body">base_link</param>
@@ -81,6 +85,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``headless``
      - bool
      - ``false``
+   * - ``sync_with_control``
+     - bool
+     - ``true``
    * - ``position_pid_type``
      - string
      - ``derivative_on_error``
@@ -145,6 +152,26 @@ It is the same executable and accepts the same parameters as the upstream node:
 
    The custom node can be removed after the next ``ros2_control`` upstream release, which will include
    the required changes.
+
+Synchronization with the control loop
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default the physics and the control loop run in lockstep. A command computed from the state at sim time ``t`` is applied
+to every physics step from ``t`` to the end of that control period, and the physics never runs ahead on an old command.
+
+After the last step of a control period the physics publishes ``/clock``, which wakes the controller manager, and waits
+until ``write()`` has staged the next command. This works with any control node that uses simulation time.
+
+As a consequence, a control loop that needs longer than its period slows the simulation down instead of missing cycles.
+If the control loop is silent for more than 100 ms (wall time), a warning is logged and the simulation runs freely until
+the next command. The simulation also runs freely until the first command arrives.
+
+Set ``sync_with_control`` to ``false`` to let the simulation keep its speed regardless of the control loop.
+
+.. note::
+
+   Synchronization is not available on Humble. If the ``rw_rate`` of the hardware component is set, it should divide the
+   update rate of the controller manager.
 
 Joints
 ------

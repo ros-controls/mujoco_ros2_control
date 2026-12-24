@@ -262,6 +262,61 @@ TEST_F(HeadlessInitTest, SpeedFactorParamInitialization)
   EXPECT_GT(test_data->time, 0.0) << "Simulation time did not advance with sim_speed_factor=0.5";
 }
 
+#if !ROS_DISTRO_HUMBLE
+// After write(), the physics must stop at the end of the control period and wait for the next command.
+TEST_F(HeadlessInitTest, PhysicsWaitsForWrite)
+{
+  hardware_info_.rw_rate = 100;  // 5 steps of 2 ms
+  hardware_interface::HardwareComponentInterfaceParams params;
+  params.hardware_info = hardware_info_;
+  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Time time(0, 0, RCL_ROS_TIME);
+  const rclcpp::Duration period(std::chrono::milliseconds(10));
+  const auto sim_time = [this]() {
+    mjData* data = nullptr;
+    interface_->get_data(data);
+    const double value = data->time;
+    mj_deleteData(data);
+    return value;
+  };
+  double previous = 0.0;
+  for (int i = 0; i < 5; ++i)
+  {
+    interface_->read(time, period);
+    interface_->write(time, period);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    const double current = sim_time();
+    if (i > 0)
+    {
+      EXPECT_NEAR(current - previous, 0.01, 1e-9) << "in cycle " << i;
+    }
+    previous = current;
+  }
+}
+
+TEST_F(HeadlessInitTest, SyncWithControlCanBeDisabled)
+{
+  hardware_info_.rw_rate = 100;
+  hardware_info_.hardware_parameters["sync_with_control"] = "false";
+  hardware_interface::HardwareComponentInterfaceParams params;
+  params.hardware_info = hardware_info_;
+  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Duration period(std::chrono::milliseconds(10));
+  interface_->read(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
+  interface_->write(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
+  mjData* before = nullptr;
+  mjData* after = nullptr;
+  interface_->get_data(before);
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  interface_->get_data(after);
+  EXPECT_GT(after->time - before->time, 0.02);
+  mj_deleteData(before);
+  mj_deleteData(after);
+}
+#endif
+
 // ROS parameters (e.g. from --ros-args -p or a params file) must take precedence over the
 // URDF <hardware><param> values, so users don't have to edit the URDF to change them.
 TEST_F(HeadlessInitTest, RosParameterOverridesUrdfParameter)

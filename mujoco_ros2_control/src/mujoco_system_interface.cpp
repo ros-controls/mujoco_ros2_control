@@ -403,6 +403,15 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
     return hardware_interface::CallbackReturn::ERROR;
   }
 
+#if !ROS_DISTRO_HUMBLE
+  // The resource manager fills in the rate at which it calls read() and write(). Humble does not provide it.
+  if (hardware_interface::parse_bool(get_hardware_parameter("sync_with_control").value_or("true")) &&
+      get_hardware_info().rw_rate > 0)
+  {
+    simulation_->set_control_period(1.0 / get_hardware_info().rw_rate);
+  }
+#endif
+
   // Time publisher will be pushed from the simulation wrapper.
   RCLCPP_INFO(get_logger(), "Constructing publishers.");
   actuator_state_publisher_ =
@@ -1305,6 +1314,7 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
 
   // Trigger to simulation to update its control inputs (this locks)
   simulation_->apply_control_data(control_data);
+  simulation_->control_step_done(control_state_.time);
 
   return hardware_interface::return_type::OK;
 }
