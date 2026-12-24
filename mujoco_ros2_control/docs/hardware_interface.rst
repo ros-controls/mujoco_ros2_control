@@ -159,10 +159,10 @@ Synchronization with the control loop
 By default the physics and the control loop run in lockstep. A command computed from the state at sim time ``t`` is applied
 to every physics step from ``t`` to the end of that control period, and the physics never runs ahead on an old command.
 
-The physics publishes ``/clock`` at most 1000 times per second (wall time). For the steps in between, it updates the clock
-of the controller manager directly, so the control loop also wakes up in time in a faster simulation. At the end of a
-control period the physics waits until ``write()`` has staged the next command. This works with any control node that uses
-simulation time.
+The physics publishes ``/clock`` at most 1000 times per second (wall time) on average, unless the control node does not
+use simulation time. For the steps in between, it updates the clock of the controller manager directly, so the control
+loop also wakes up in time in a faster simulation. At the end of a control period the physics waits until ``write()``
+has staged the next command. This works with any control node that uses simulation time.
 
 While the control loop computes the command, the physics already computes the part of the next step that does not depend on
 it. The result is identical to a plain ``mj_step()``. Models with the RK4 integrator, and simulations with a plugin that
@@ -568,9 +568,8 @@ Topics
    Provides information on all internal MuJoCo joints, regardless of whether their interfaces are exposed via ``ros2_control``.
 
 ``/clock`` (``rosgraph_msgs/msg/Clock``)
-   Contains the internal physics clock tracked by each MuJoCo simulation step. While the physics and the control loop run in
-   lockstep, at most 1000 messages per second (wall time) are published on average, so a faster simulation skips some steps.
-   This limit does not apply if the control node does not use simulation time.
+   Contains the internal physics clock tracked by each MuJoCo simulation step. Its rate is limited while the physics and the
+   control loop run in lockstep, see `Synchronization with the control loop`_.
 
 Services
 --------
