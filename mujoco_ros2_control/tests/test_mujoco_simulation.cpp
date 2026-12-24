@@ -517,6 +517,26 @@ TEST_F(MujocoSimulationTest, PhysicsAdvancesExactlyOneControlPeriodPerCommand)
   }
 }
 
+// Nothing subscribes to /clock for this clock, so only a direct update can wake the sleeper.
+TEST_F(MujocoSimulationTest, StepsUpdateTheControlClockDirectly)
+{
+  ASSERT_TRUE(initialize_sim());
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
+  ASSERT_EQ(rcl_enable_ros_time_override(clock->get_clock_handle()), RCL_RET_OK);
+  sim_->set_control_clock(clock);
+
+  auto wake_up =
+      std::async(std::launch::async, [&]() { return clock->sleep_until(rclcpp::Time(0, 100000000, RCL_ROS_TIME)); });
+  sim_->start_physics_thread();
+  const auto status = wake_up.wait_for(std::chrono::seconds(5));
+  EXPECT_EQ(status, std::future_status::ready) << "The control loop would never wake up";
+  if (status != std::future_status::ready)
+  {
+    ASSERT_EQ(rcl_set_ros_time_override(clock->get_clock_handle(), 1000000000), RCL_RET_OK);
+  }
+  EXPECT_TRUE(wake_up.get());
+}
+
 TEST_F(MujocoSimulationTest, StepSimulationWaitsForTheControlLoop)
 {
   ASSERT_TRUE(initialize_sim());

@@ -409,6 +409,7 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
       get_hardware_info().rw_rate > 0)
   {
     simulation_->set_control_period(1.0 / get_hardware_info().rw_rate);
+    simulation_->set_control_clock(get_clock());
   }
 #endif
 

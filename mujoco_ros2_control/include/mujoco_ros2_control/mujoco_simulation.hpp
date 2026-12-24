@@ -383,6 +383,19 @@ public:
   }
 
   /**
+   * @brief Sets the clock that the control loop sleeps on, to update it directly after every step.
+   *
+   * This wakes the control loop without the round trip through the /clock topic. The clock is only updated while it
+   * uses simulation time.
+   *
+   * @param clock Clock of the controller manager, or nullptr to rely on the /clock topic only.
+   */
+  void set_control_clock(rclcpp::Clock::SharedPtr clock)
+  {
+    control_clock_ = std::move(clock);
+  }
+
+  /**
    * @brief Lets the physics advance one control period past @p state_time.
    *
    * @param state_time ControlState::time of the state from which the staged command was computed.
@@ -593,6 +606,9 @@ private:
   mjData* snapshot_write_{ nullptr };
   mjData* snapshot_read_{ nullptr };
   bool snapshot_ready_{ false };
+
+  // Clock of the control loop, updated together with /clock
+  rclcpp::Clock::SharedPtr control_clock_;
 
   // Holds the physics back until the command for the next control period is staged
   ControlGate control_gate_;
