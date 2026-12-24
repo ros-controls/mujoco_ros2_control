@@ -32,7 +32,6 @@
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
-#include <realtime_tools/realtime_publisher.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 
 #include "glfw_adapter.h"  // for mj::GlfwAdapter

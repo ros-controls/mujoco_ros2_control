@@ -18,8 +18,6 @@
 
 #pragma once
 
-#pragma once
-
 #include <chrono>
 #include <condition_variable>
 #include <limits>
@@ -82,7 +80,7 @@ public:
   bool is_open(double sim_time) const
   {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return sim_time < open_until_ - kTolerance;
+    return is_open_locked(sim_time);
   }
 
   /**
@@ -93,10 +91,15 @@ public:
   bool wait_until_open(double sim_time, std::chrono::nanoseconds timeout) const
   {
     std::unique_lock<std::mutex> lock(mutex_);
-    return opened_.wait_for(lock, timeout, [&] { return sim_time < open_until_ - kTolerance; });
+    return opened_.wait_for(lock, timeout, [&] { return is_open_locked(sim_time); });
   }
 
 private:
+  bool is_open_locked(double sim_time) const
+  {
+    return sim_time < open_until_ - kTolerance;
+  }
+
   // Absorbs the rounding error that mjData::time accumulates, far below any usable timestep.
   static constexpr double kTolerance = 1e-7;
 

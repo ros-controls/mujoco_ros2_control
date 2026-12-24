@@ -1608,6 +1608,9 @@ void MujocoSimulation::physics_loop()
           // record cpu time at start of iteration
           const auto startCPU = mj::Simulate::Clock::now();
 
+          // longest time to keep stepping before other threads get a chance to take the lock
+          const Seconds refreshTime(kSimRefreshFraction / sim_->refresh_rate);
+
           // elapsed CPU and simulation time since last sync
           const auto elapsedCPU = startCPU - syncCPU;
           auto elapsedSim = mj_data_->time - syncSim;
@@ -1662,12 +1665,10 @@ void MujocoSimulation::physics_loop()
             bool measured = false;
             mjtNum prevSim = mj_data_->time;
 
-            double refreshTime = kSimRefreshFraction / sim_->refresh_rate;
-
             // step while sim lags behind cpu and within refreshTime.
             auto currentCPU = mj::Simulate::Clock::now();
             while (Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
-                   currentCPU - startCPU < Seconds(refreshTime) && control_gate_.is_open(mj_data_->time))
+                   currentCPU - startCPU < refreshTime && control_gate_.is_open(mj_data_->time))
             {
               // measure slowdown before first step
               if (!measured && elapsedSim)
@@ -1718,7 +1719,7 @@ void MujocoSimulation::physics_loop()
           }
 
           const auto endCPU = mj::Simulate::Clock::now();
-          if (endCPU - startCPU < Seconds(kSimRefreshFraction / sim_->refresh_rate))
+          if (endCPU - startCPU < refreshTime)
           {
             step_due = syncCPU + std::chrono::duration_cast<mj::Simulate::Clock::duration>(
                                      Seconds((mj_data_->time - syncSim) * speedFactor));
@@ -1751,8 +1752,7 @@ void MujocoSimulation::physics_loop()
           // viewer's display of ctrl) reflects the latest commands.
           apply_staged_control_inputs();
 
-          // Execute one pending step per physics loop iteration so the clock publisher
-          // (try_publish) has time to flush between steps, matching play mode behavior.
+          // Execute one pending step per physics loop iteration, so that the lock is released between steps.
           if (pending_steps_.load() > 0 && control_gate_.is_open(mj_data_->time))
           {
             step_aborted_.store(false);

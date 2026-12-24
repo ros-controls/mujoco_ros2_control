@@ -134,6 +134,15 @@ protected:
   std::string test_model_path_;
   hardware_interface::HardwareInfo hardware_info_;
   std::shared_ptr<mujoco_ros2_control::MujocoSystemInterface> interface_;
+
+  double sim_time()
+  {
+    mjData* data = nullptr;
+    interface_->get_data(data);
+    const double value = data->time;
+    mj_deleteData(data);
+    return value;
+  }
 };
 
 TEST_F(HeadlessInitTest, HeadlessInitialization)
@@ -273,13 +282,6 @@ TEST_F(HeadlessInitTest, PhysicsWaitsForWrite)
 
   const rclcpp::Time time(0, 0, RCL_ROS_TIME);
   const rclcpp::Duration period(std::chrono::milliseconds(10));
-  const auto sim_time = [this]() {
-    mjData* data = nullptr;
-    interface_->get_data(data);
-    const double value = data->time;
-    mj_deleteData(data);
-    return value;
-  };
   double previous = 0.0;
   for (int i = 0; i < 5; ++i)
   {
@@ -306,14 +308,9 @@ TEST_F(HeadlessInitTest, SyncWithControlCanBeDisabled)
   const rclcpp::Duration period(std::chrono::milliseconds(10));
   interface_->read(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
   interface_->write(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
-  mjData* before = nullptr;
-  mjData* after = nullptr;
-  interface_->get_data(before);
+  const double before = sim_time();
   std::this_thread::sleep_for(std::chrono::milliseconds(60));
-  interface_->get_data(after);
-  EXPECT_GT(after->time - before->time, 0.02);
-  mj_deleteData(before);
-  mj_deleteData(after);
+  EXPECT_GT(sim_time() - before, 0.02);
 }
 #endif
 

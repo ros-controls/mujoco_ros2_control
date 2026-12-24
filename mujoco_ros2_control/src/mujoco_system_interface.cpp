@@ -405,7 +405,7 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
 
 #if !ROS_DISTRO_HUMBLE
   // The resource manager fills in the rate at which it calls read() and write(). Humble does not provide it.
-  if (hardware_interface::parse_bool(get_hardware_parameter("sync_with_control").value_or("true")) &&
+  if (hardware_interface::parse_bool(get_hardware_parameter_or("sync_with_control", "true")) &&
       get_hardware_info().rw_rate > 0)
   {
     simulation_->set_control_period(1.0 / get_hardware_info().rw_rate);
