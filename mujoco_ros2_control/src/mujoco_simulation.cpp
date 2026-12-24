@@ -680,8 +680,6 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
   // Time publisher will be pushed from the physics_thread_
   RCLCPP_INFO(get_logger(), "Constructing clock publisher.");
   clock_publisher_ = node_->create_publisher<rosgraph_msgs::msg::Clock>("/clock", 1);
-  clock_realtime_publisher_ =
-      std::make_shared<realtime_tools::RealtimePublisher<rosgraph_msgs::msg::Clock>>(clock_publisher_);
 
   // Initialize services
   // For humble compatibility.
@@ -1785,12 +1783,7 @@ void MujocoSimulation::publish_clock()
 {
   rosgraph_msgs::msg::Clock sim_time_msg;
   sim_time_msg.clock = sim_time_to_ros(mj_data_->time);
-// fixing for different naming convention on humble vs everything else
-#if ROS_DISTRO_HUMBLE
-  clock_realtime_publisher_->tryPublish(sim_time_msg);
-#else
-  clock_realtime_publisher_->try_publish(sim_time_msg);
-#endif
+  clock_publisher_->publish(sim_time_msg);
 }
 
 void MujocoSimulation::update_sim_display()
