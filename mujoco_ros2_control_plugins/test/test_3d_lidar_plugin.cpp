@@ -193,9 +193,9 @@ TEST_F(Mujoco3dLidarPluginTest, Test2dLidar)
 
   // Create subscriber to default topic
   std::atomic<bool> got_scan{ false };
-  sensor_msgs::msg::LaserScan::SharedPtr last_scan;
+  sensor_msgs::msg::LaserScan::ConstSharedPtr last_scan;
   auto scan_sub = node_->create_subscription<sensor_msgs::msg::LaserScan>(
-      "/scan", 1, [&](sensor_msgs::msg::LaserScan::SharedPtr msg) {
+      "/scan", 1, [&](sensor_msgs::msg::LaserScan::ConstSharedPtr msg) {
         last_scan = msg;
         got_scan = true;
       });
@@ -258,9 +258,9 @@ TEST_F(Mujoco3dLidarPluginTest, Test2dLidarNoReturnIsInfAndTiming)
   EXPECT_TRUE(plugin.init(plugin_node_, model_, data_));
 
   std::atomic<bool> got_scan{ false };
-  sensor_msgs::msg::LaserScan::SharedPtr last_scan;
+  sensor_msgs::msg::LaserScan::ConstSharedPtr last_scan;
   auto scan_sub = node_->create_subscription<sensor_msgs::msg::LaserScan>(
-      "/scan", 1, [&](sensor_msgs::msg::LaserScan::SharedPtr msg) {
+      "/scan", 1, [&](sensor_msgs::msg::LaserScan::ConstSharedPtr msg) {
         last_scan = msg;
         got_scan = true;
       });
@@ -340,9 +340,9 @@ TEST_F(Mujoco3dLidarPluginTest, Test3dLidarSyncAsync)
 
     // Create subscriber to default topic
     std::atomic<bool> got_cloud{ false };
-    sensor_msgs::msg::PointCloud2::SharedPtr last_cloud;
+    sensor_msgs::msg::PointCloud2::ConstSharedPtr last_cloud;
     auto cloud_sub = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-        "/points", 1, [&](sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+        "/points", 1, [&](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
           last_cloud = msg;
           got_cloud = true;
         });
