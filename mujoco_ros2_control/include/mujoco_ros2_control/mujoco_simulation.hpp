@@ -95,12 +95,19 @@ inline std::chrono::steady_clock::time_point physics_loop_wake_time(std::chrono:
 /**
  * @brief Converts simulation time to a ROS time, rounded to the nearest nanosecond.
  *
+ * mjData::time is a sum of timesteps, so its rounding error grows. The error is removed first. Otherwise, a control period
+ * would now and then appear one nanosecond too short, and a control loop that sleeps for a full period would miss it.
+ *
  * @param sim_time Simulation time (mjData::time) in seconds.
+ * @param timestep Physics timestep in seconds.
  * @return The equivalent time on the ROS clock.
  */
-inline rclcpp::Time sim_time_to_ros(double sim_time)
+inline rclcpp::Time sim_time_to_ros(double sim_time, double timestep)
 {
-  return rclcpp::Time(static_cast<int64_t>(std::llround(sim_time * 1e9)), RCL_ROS_TIME);
+  const double step_time = std::round(sim_time / timestep) * timestep;
+  // A loaded state can lie between two steps
+  const bool is_step_time = std::abs(step_time - sim_time) < 0.01 * timestep;
+  return rclcpp::Time(static_cast<int64_t>(std::llround((is_step_time ? step_time : sim_time) * 1e9)), RCL_ROS_TIME);
 }
 
 /**

@@ -1878,7 +1878,7 @@ bool MujocoSimulation::update_control_clock(const rclcpp::Time& time)
 
 void MujocoSimulation::publish_clock()
 {
-  const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time);
+  const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time, mj_model_->opt.timestep);
 
   // Limit the rate on average, so that a step that comes slightly early at normal speed keeps its message
   const auto now = std::chrono::steady_clock::now();

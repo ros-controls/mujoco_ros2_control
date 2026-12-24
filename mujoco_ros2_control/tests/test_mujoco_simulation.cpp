@@ -92,6 +92,27 @@ void write_test_model()
 constexpr double TEST_TOLERANCE = 1e-9;
 }  // namespace
 
+TEST(SimTimeToRos, ControlPeriodsNeverAppearShorterInALongRun)
+{
+  const double timestep = 0.0005;
+  double sim_time = 0.0;
+  int64_t previous = 0;
+  int short_periods = 0;
+  for (int i = 0; i < 2000000; ++i)
+  {
+    sim_time += timestep;
+    const int64_t now = mujoco_ros2_control::sim_time_to_ros(sim_time, timestep).nanoseconds();
+    short_periods += now - previous < 500000;
+    previous = now;
+  }
+  EXPECT_EQ(short_periods, 0);
+}
+
+TEST(SimTimeToRos, KeepsATimeBetweenTwoSteps)
+{
+  EXPECT_EQ(mujoco_ros2_control::sim_time_to_ros(1.0007, 0.002).nanoseconds(), 1000700000);
+}
+
 TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)
 {
   using mujoco_ros2_control::physics_loop_sleep_duration;
@@ -122,7 +143,7 @@ TEST(SimTimeConversion, ConsecutiveTicksAreExactlyOneTimestepApart)
   for (int i = 0; i < 100000; ++i)
   {
     sim_time += 0.0005;
-    const int64_t current = sim_time_to_ros(sim_time).nanoseconds();
+    const int64_t current = sim_time_to_ros(sim_time, 0.002).nanoseconds();
     ASSERT_EQ(current - previous, 500000) << "at step " << i;
     previous = current;
   }
