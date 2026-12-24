@@ -1511,17 +1511,24 @@ void MujocoSimulation::physics_loop()
   std::chrono::time_point<mj::Simulate::Clock> syncCPU;
   mjtNum syncSim = 0;
 
+  // Wall time at which the next step is due
+  auto step_due = mj::Simulate::Clock::now();
+
   // Track previous simulation time to detect UI-triggered resets
   mjtNum prevSimTime = 0;
 
   // run until asked to exit
   while (!sim_->exitrequest.load())
   {
-    // sleep for 20% of the timestep (max 1 ms) or yield, to let main thread run
+    // sleep until the next step is due, or yield, to let main thread run
     //  yield results in busy wait - which has better timing but kills battery life
     if (sim_->run && sim_->busywait)
     {
       std::this_thread::yield();
+    }
+    else if (sim_->run)
+    {
+      std::this_thread::sleep_until(physics_loop_wake_time(mj::Simulate::Clock::now(), step_due));
     }
     else
     {
@@ -1681,6 +1688,18 @@ void MujocoSimulation::physics_loop()
               // Update current CPU time for next iteration
               currentCPU = mj::Simulate::Clock::now();
             }
+          }
+
+          const auto endCPU = mj::Simulate::Clock::now();
+          if (endCPU - startCPU < Seconds(kSimRefreshFraction / sim_->refresh_rate))
+          {
+            step_due = syncCPU + std::chrono::duration_cast<mj::Simulate::Clock::duration>(
+                                     Seconds((mj_data_->time - syncSim) * speedFactor));
+          }
+          else
+          {
+            // The batch ran out of time and is still behind: release the lock long enough for the other threads.
+            step_due = endCPU + physics_loop_sleep_duration(mj_model_->opt.timestep);
           }
 
           // save current state to history buffer

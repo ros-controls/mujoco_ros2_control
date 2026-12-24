@@ -77,6 +77,21 @@ inline std::chrono::microseconds physics_loop_sleep_duration(double timestep)
 }
 
 /**
+ * @brief Wall time at which the physics loop should wake up for its next step.
+ *
+ * Sleeping until the step is due, instead of polling, lets the core rest without adding latency to the step.
+ *
+ * @param now Current wall time.
+ * @param step_due Wall time at which the next step is due.
+ * @return @p step_due, but at most 1 ms after @p now so that pause, exit and speed changes are noticed quickly.
+ */
+inline std::chrono::steady_clock::time_point physics_loop_wake_time(std::chrono::steady_clock::time_point now,
+                                                                    std::chrono::steady_clock::time_point step_due)
+{
+  return std::min(step_due, now + std::chrono::milliseconds(1));
+}
+
+/**
  * @brief Converts simulation time to a ROS time, rounded to the nearest nanosecond.
  *
  * @param sim_time Simulation time (mjData::time) in seconds.

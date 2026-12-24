@@ -101,6 +101,16 @@ TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)
   EXPECT_EQ(physics_loop_sleep_duration(0.01), microseconds(1000));
 }
 
+TEST(PhysicsLoopSleep, WakesWhenTheNextStepIsDue)
+{
+  using mujoco_ros2_control::physics_loop_wake_time;
+  using std::chrono::microseconds;
+  const std::chrono::steady_clock::time_point now{ std::chrono::seconds(100) };
+  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(300)), now + microseconds(300));
+  // Capped so that pause, exit and speed changes are noticed quickly
+  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(5000)), now + microseconds(1000));
+}
+
 // Truncating instead of rounding publishes some ticks 1 ns early, so that a control loop sleeping until
 // exactly one period later misses the tick.
 TEST(SimTimeConversion, ConsecutiveTicksAreExactlyOneTimestepApart)
