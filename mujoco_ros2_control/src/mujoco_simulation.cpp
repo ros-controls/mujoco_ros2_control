@@ -1810,21 +1810,23 @@ void MujocoSimulation::physics_loop()
 
 void MujocoSimulation::publish_clock()
 {
-  rosgraph_msgs::msg::Clock sim_time_msg;
-  sim_time_msg.clock = sim_time_to_ros(mj_data_->time);
-  clock_publisher_->publish(sim_time_msg);
+  const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time);
 
+  // Wake the control loop first, so that it does not wait for the message to be sent
   if (control_clock_ && control_clock_->ros_time_is_active())
   {
     const std::lock_guard<std::mutex> lock(control_clock_->get_clock_mutex());
-    if (rcl_set_ros_time_override(control_clock_->get_clock_handle(), rclcpp::Time(sim_time_msg.clock).nanoseconds()) !=
-        RCL_RET_OK)
+    if (rcl_set_ros_time_override(control_clock_->get_clock_handle(), sim_time.nanoseconds()) != RCL_RET_OK)
     {
       RCLCPP_ERROR_THROTTLE(get_logger(), *node_->get_clock(), 1000, "Failed to update the control clock: %s",
                             rcl_get_error_string().str);
       rcl_reset_error();
     }
   }
+
+  rosgraph_msgs::msg::Clock sim_time_msg;
+  sim_time_msg.clock = sim_time;
+  clock_publisher_->publish(sim_time_msg);
 }
 
 void MujocoSimulation::update_sim_display()
