@@ -69,6 +69,11 @@ const double kSyncMisalign = 0.1;        // maximum misalignment before re-sync 
 const double kSimRefreshFraction = 0.7;  // fraction of refresh available for simulation
 const int kErrorLength = 1024;           // load error string length
 
+// How long the physics waits for the control loop before it runs freely
+constexpr auto kControlTimeout = 100ms;
+// How often /clock is repeated during that wait, in case the control loop missed the tick it is sleeping on
+constexpr auto kClockRepeatPeriod = 10ms;
+
 using Seconds = std::chrono::duration<double>;
 
 namespace mujoco_ros2_control
@@ -1502,6 +1507,23 @@ void MujocoSimulation::apply_staged_control_inputs()
   }
 }
 
+void MujocoSimulation::wait_for_control(double sim_time)
+{
+  const auto give_up_time = mj::Simulate::Clock::now() + kControlTimeout;
+  while (!control_gate_.wait_until_open(sim_time, kClockRepeatPeriod) && !sim_->exitrequest.load())
+  {
+    if (mj::Simulate::Clock::now() >= give_up_time)
+    {
+      RCLCPP_WARN(get_logger(), "No command from the control loop for %ld ms, running the simulation without waiting.",
+                  static_cast<long>(kControlTimeout.count()));
+      control_gate_.release();
+      return;
+    }
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    publish_clock();
+  }
+}
+
 // simulate in background thread (while rendering in main thread)
 void MujocoSimulation::physics_loop()
 {
@@ -1531,6 +1553,11 @@ void MujocoSimulation::physics_loop()
     else
     {
       std::this_thread::sleep_for(physics_loop_sleep_duration(mj_model_->opt.timestep));
+    }
+
+    if (sim_->run || pending_steps_.load() > 0)
+    {
+      wait_for_control(prevSimTime);
     }
 
     {
@@ -1638,7 +1665,7 @@ void MujocoSimulation::physics_loop()
             // step while sim lags behind cpu and within refreshTime.
             auto currentCPU = mj::Simulate::Clock::now();
             while (Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
-                   currentCPU - startCPU < Seconds(refreshTime))
+                   currentCPU - startCPU < Seconds(refreshTime) && control_gate_.is_open(mj_data_->time))
             {
               // measure slowdown before first step
               if (!measured && elapsedSim)
@@ -1724,7 +1751,7 @@ void MujocoSimulation::physics_loop()
 
           // Execute one pending step per physics loop iteration so the clock publisher
           // (try_publish) has time to flush between steps, matching play mode behavior.
-          if (pending_steps_.load() > 0)
+          if (pending_steps_.load() > 0 && control_gate_.is_open(mj_data_->time))
           {
             step_aborted_.store(false);
             pre_step_callback_(mj_data_);

@@ -127,6 +127,44 @@ TEST(SimTimeConversion, ConsecutiveTicksAreExactlyOneTimestepApart)
   }
 }
 
+TEST(ControlGate, StaysOpenUntilTheFirstCommand)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.set_control_period(0.002);
+  EXPECT_TRUE(gate.is_open(1000.0));
+}
+
+TEST(ControlGate, CoversOneControlPeriodFromTheStateOfTheCommand)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.set_control_period(0.002);
+  gate.open_from(1.0);
+  EXPECT_TRUE(gate.is_open(1.0));
+  EXPECT_TRUE(gate.is_open(1.0015));
+  EXPECT_FALSE(gate.is_open(1.002 - 1e-12)) << "accumulated rounding error must not allow an extra step";
+  EXPECT_FALSE(gate.wait_until_open(1.002, std::chrono::milliseconds(1)));
+  gate.open_from(1.002);
+  EXPECT_TRUE(gate.wait_until_open(1.002, std::chrono::milliseconds(1)));
+}
+
+TEST(ControlGate, ReleaseOpensItUntilTheNextCommand)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.set_control_period(0.002);
+  gate.open_from(1.0);
+  gate.release();
+  EXPECT_TRUE(gate.is_open(5.0));
+  gate.open_from(5.0);
+  EXPECT_FALSE(gate.is_open(5.002));
+}
+
+TEST(ControlGate, WithoutAControlPeriodItNeverCloses)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.open_from(1.0);
+  EXPECT_TRUE(gate.is_open(5.0));
+}
+
 TEST(RenderLoopExitHandler, RequestsSimulationExitAndShutsOwningContext)
 {
   auto context = std::make_shared<rclcpp::Context>();
@@ -444,6 +482,70 @@ TEST_F(MujocoSimulationTest, PauseStepUnpause)
   ASSERT_TRUE(set_paused(false));
   ASSERT_TRUE(wait_until([&]() { return sim_->data()->time > time_after_step; }))
       << "Time should advance after unpausing";
+}
+
+// The physics must neither skip ahead of the control loop nor stop short of the end of the period.
+TEST_F(MujocoSimulationTest, PhysicsAdvancesExactlyOneControlPeriodPerCommand)
+{
+  ASSERT_TRUE(initialize_sim());
+  const double control_period = 5 * sim_->model()->opt.timestep;
+  sim_->set_control_period(control_period);
+  sim_->start_physics_thread();
+
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  const auto sim_time = [&]() {
+    sim_->copy_control_state(state);
+    return state.time;
+  };
+  ASSERT_TRUE(wait_until([&]() { return sim_time() > 0.1; }))
+      << "The simulation must run freely before the first command";
+
+  // The first command catches a running simulation, so line up with the end of its period
+  double expected = sim_time() + control_period;
+  sim_->control_step_done(expected - control_period);
+  for (int i = 0; i < 20; ++i)
+  {
+    ASSERT_TRUE(wait_until([&]() { return sim_time() > expected - TEST_TOLERANCE; }, std::chrono::seconds(1),
+                           std::chrono::milliseconds(1)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (i > 0)
+    {
+      ASSERT_NEAR(sim_time(), expected, TEST_TOLERANCE) << "after command " << i;
+    }
+    expected = sim_time() + control_period;
+    sim_->control_step_done(sim_time());
+  }
+}
+
+TEST_F(MujocoSimulationTest, StepSimulationWaitsForTheControlLoop)
+{
+  ASSERT_TRUE(initialize_sim());
+  const double control_period = 2 * sim_->model()->opt.timestep;
+  sim_->set_control_period(control_period);
+  ASSERT_TRUE(start_paused());
+
+  const uint64_t before = sim_->step_count();
+  sim_->control_step_done(sim_->data()->time);
+  auto step_future = request_steps(4);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(sim_->step_count(), before + 2) << "Stepped past the control period";
+
+  sim_->control_step_done(sim_->data()->time);
+  ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_TRUE(step_future.get()->success);
+  EXPECT_EQ(sim_->step_count(), before + 4);
+}
+
+TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
+{
+  ASSERT_TRUE(initialize_sim());
+  sim_->set_control_period(sim_->model()->opt.timestep);
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([this]() { return sim_->step_count() > 10; }));
+
+  sim_->control_step_done(sim_->data()->time);
+  const uint64_t before = sim_->step_count();
+  EXPECT_TRUE(wait_until([&]() { return sim_->step_count() > before + 100; })) << "The simulation is stuck";
 }
 
 TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)

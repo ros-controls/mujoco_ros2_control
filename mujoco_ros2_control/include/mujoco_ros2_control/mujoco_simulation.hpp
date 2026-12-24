@@ -51,6 +51,8 @@
 #include <mujoco_ros2_control_plugins/mujoco_ros2_control_plugins_base.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 
+#include "mujoco_ros2_control/control_gate.hpp"
+
 namespace mujoco_ros2_control
 {
 
@@ -368,6 +370,29 @@ public:
   void apply_control_data(mjData* control_data);
 
   /**
+   * @brief Makes the physics loop wait for the control loop at the end of every control period.
+   *
+   * It takes effect with the first call to control_step_done(). If the control loop then goes silent, the simulation
+   * runs freely again until the next call.
+   *
+   * @param seconds Control period, or zero to never wait.
+   */
+  void set_control_period(double seconds)
+  {
+    control_gate_.set_control_period(seconds);
+  }
+
+  /**
+   * @brief Lets the physics advance one control period past @p state_time.
+   *
+   * @param state_time ControlState::time of the state from which the staged command was computed.
+   */
+  void control_step_done(double state_time)
+  {
+    control_gate_.open_from(state_time);
+  }
+
+  /**
    * @brief Accessor for the mutex which locks access to the data and model.
    */
   std::recursive_mutex& mutex() const
@@ -415,6 +440,14 @@ private:
    * @brief Loops the physics simulation until asked to terminate.
    */
   void physics_loop();
+
+  /**
+   * @brief Waits until the control loop has staged the command that covers the step from @p sim_time.
+   *
+   * Gives up and lets the simulation run freely if the control loop is silent for kControlTimeout.
+   * Must be called without the sim mutex, so that the control loop, the viewer and the services can progress.
+   */
+  void wait_for_control(double sim_time);
 
   /**
    * @brief Point the viewer camera at `camera_tracked_body_`, if one was requested.
@@ -560,6 +593,9 @@ private:
   mjData* snapshot_write_{ nullptr };
   mjData* snapshot_read_{ nullptr };
   bool snapshot_ready_{ false };
+
+  // Holds the physics back until the command for the next control period is staged
+  ControlGate control_gate_;
 
   // Control inputs staged by apply_control_data, applied to mj_data_ before each step.
   std::vector<mjtNum> ctrl_staged_;
