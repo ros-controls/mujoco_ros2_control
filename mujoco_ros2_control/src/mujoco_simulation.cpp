@@ -73,10 +73,14 @@ const int kErrorLength = 1024;           // load error string length
 // How long the physics waits for the control loop before it runs freely
 constexpr auto kControlTimeout = 100ms;
 // How often /clock is repeated during that wait, in case the control loop missed the tick it is sleeping on
-constexpr auto kClockRepeatPeriod = 10ms;
+constexpr auto kClockRepeatPeriod = 1ms;
 
 // The parts of the state on which the result of mj_step1() depends
 constexpr int kStartedStepState = mjSTATE_FULLPHYSICS | mjSTATE_EQ_ACTIVE | mjSTATE_MOCAP_POS | mjSTATE_MOCAP_QUAT;
+
+// Minimum wall time between two /clock messages while the control loop does not depend on them. Sending one takes about
+// as long as a physics step, so a message per step would limit the speed of the simulation.
+constexpr auto kClockMessagePeriod = 1ms;
 
 using Seconds = std::chrono::duration<double>;
 
@@ -1821,6 +1825,12 @@ void MujocoSimulation::physics_loop()
             update_sim_display();
           }
 
+          // The last step may have been too early for its message
+          if (clock_message_pending_)
+          {
+            publish_clock();
+          }
+
           // Keep the snapshots in sync while paused so reads reflect steps and UI edits
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
           {
@@ -1844,7 +1854,8 @@ void MujocoSimulation::publish_clock()
   const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time);
 
   // Wake the control loop first, so that it does not wait for the message to be sent
-  if (control_clock_ && control_clock_->ros_time_is_active())
+  const bool sets_control_clock = control_clock_ && control_clock_->ros_time_is_active();
+  if (sets_control_clock)
   {
     const std::lock_guard<std::mutex> lock(control_clock_->get_clock_mutex());
     if (rcl_set_ros_time_override(control_clock_->get_clock_handle(), sim_time.nanoseconds()) != RCL_RET_OK)
@@ -1855,9 +1866,19 @@ void MujocoSimulation::publish_clock()
     }
   }
 
+  // Limit the rate on average, so that a step that comes slightly early at normal speed keeps its message
+  const auto now = std::chrono::steady_clock::now();
+  if (sets_control_clock && now + kClockMessagePeriod < next_clock_message_)
+  {
+    clock_message_pending_ = true;
+    return;
+  }
+  next_clock_message_ = std::max(now, next_clock_message_) + kClockMessagePeriod;
+
   rosgraph_msgs::msg::Clock sim_time_msg;
   sim_time_msg.clock = sim_time;
   clock_publisher_->publish(sim_time_msg);
+  clock_message_pending_ = false;
 }
 
 void MujocoSimulation::update_sim_display()

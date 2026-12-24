@@ -30,6 +30,7 @@
 
 #include <mujoco/mujoco.h>
 #include <rclcpp/rclcpp.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
 
 #include <mujoco_ros2_control/mujoco_simulation.hpp>
 #include <mujoco_ros2_control_msgs/msg/free_joint_state.hpp>
@@ -653,6 +654,42 @@ TEST_F(MujocoSimulationTest, SynchronizedStepsMatchPlainSteps)
       sim_->shutdown();
     }
   }
+}
+
+// Sending a message for every step limits the speed of the simulation, so /clock has a maximum rate. Its last message
+// must still be the current time when the simulation stops.
+TEST_F(MujocoSimulationTest, ClockTopicHasAMaximumRate)
+{
+  ASSERT_TRUE(sim_->initialize(node_, kTestModelPath, "/mujoco_robot_description", 20.0, true, ""));
+  std::atomic<int> messages{ 0 };
+  std::atomic<double> last_time{ 0.0 };
+  auto subscription = node_->create_subscription<rosgraph_msgs::msg::Clock>(
+      "/clock", rclcpp::QoS(1000), [&](const rosgraph_msgs::msg::Clock& message) {
+        ++messages;
+        last_time = rclcpp::Time(message.clock).seconds();
+      });
+  const auto start = std::chrono::steady_clock::now();
+  const double timestep = sim_->model()->opt.timestep;
+  sim_->set_control_period(timestep);
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
+  ASSERT_EQ(rcl_enable_ros_time_override(clock->get_clock_handle()), RCL_RET_OK);
+  sim_->set_control_clock(clock);
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > 0; }));
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  while (sim_->step_count() < 2000)
+  {
+    sim_->copy_control_state(state);
+    sim_->control_step_done(state.time);
+    std::this_thread::yield();
+  }
+  ASSERT_TRUE(set_paused(true));
+  ASSERT_TRUE(wait_for_pause());
+  const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_LE(messages, elapsed.count() + 10) << "for " << sim_->step_count() << " steps";
+  EXPECT_GT(messages, 0);
+  EXPECT_TRUE(wait_until([&]() { return std::abs(last_time - sim_->data()->time) < TEST_TOLERANCE; }))
+      << last_time << " instead of " << sim_->data()->time;
 }
 
 TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)

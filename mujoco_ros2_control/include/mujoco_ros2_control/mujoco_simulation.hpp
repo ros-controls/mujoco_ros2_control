@@ -684,6 +684,8 @@ private:
 
   // Primary clock publisher for the world
   std::shared_ptr<rclcpp::Publisher<rosgraph_msgs::msg::Clock>> clock_publisher_;
+  std::chrono::steady_clock::time_point next_clock_message_{};
+  bool clock_message_pending_{ false };
 
   // Mutex used inside simulate.h for protecting model/data, we keep a reference
   // here to protect access to shared data.

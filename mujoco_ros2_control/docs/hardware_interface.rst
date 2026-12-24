@@ -159,8 +159,8 @@ Synchronization with the control loop
 By default the physics and the control loop run in lockstep. A command computed from the state at sim time ``t`` is applied
 to every physics step from ``t`` to the end of that control period, and the physics never runs ahead on an old command.
 
-After every step the physics publishes ``/clock`` and also updates the clock of the controller manager directly, which
-wakes the control loop without waiting for the topic. At the end of a control period the physics waits until ``write()``
+After every step the physics updates the clock of the controller manager directly, which wakes the control loop without
+waiting for the ``/clock`` topic. At the end of a control period the physics waits until ``write()``
 has staged the next command. This works with any control node that uses simulation time.
 
 While the control loop computes the command, the physics already computes the part of the next step that does not depend on
@@ -567,7 +567,9 @@ Topics
    Provides information on all internal MuJoCo joints, regardless of whether their interfaces are exposed via ``ros2_control``.
 
 ``/clock`` (``rosgraph_msgs/msg/Clock``)
-   Contains the internal physics clock tracked by each MuJoCo simulation step.
+   Contains the internal physics clock tracked by each MuJoCo simulation step. While the physics and the control loop run in
+   lockstep, at most 1000 messages per second (wall time) are published on average, so a faster simulation skips some steps.
+   This limit does not apply if the control node does not use simulation time.
 
 Services
 --------
