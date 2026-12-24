@@ -160,8 +160,9 @@ By default the physics and the control loop run in lockstep. A command computed 
 to every physics step from ``t`` to the end of that control period, and the physics never runs ahead on an old command.
 
 The physics publishes ``/clock`` at most 1000 times per second (wall time). For the steps in between, it updates the clock
-of the controller manager directly, so the control loop also wakes up in time in a faster simulation. At the end of a control period the physics waits until ``write()``
-has staged the next command. This works with any control node that uses simulation time.
+of the controller manager directly, so the control loop also wakes up in time in a faster simulation. At the end of a
+control period the physics waits until ``write()`` has staged the next command. This works with any control node that uses
+simulation time.
 
 While the control loop computes the command, the physics already computes the part of the next step that does not depend on
 it. The result is identical to a plain ``mj_step()``. Models with the RK4 integrator, and simulations with a plugin that
