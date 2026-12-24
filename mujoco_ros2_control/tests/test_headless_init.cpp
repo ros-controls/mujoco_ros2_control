@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -260,6 +261,31 @@ TEST_F(HeadlessInitTest, SpeedFactorParamInitialization)
 
   // sim_time should have advanced from zero
   EXPECT_GT(test_data->time, 0.0) << "Simulation time did not advance with sim_speed_factor=0.5";
+}
+
+// With busywait the physics loop spins instead of sleeping between iterations, so it keeps one core busy.
+// The test model is tiny, so without spinning the process is almost idle.
+TEST_F(HeadlessInitTest, BusywaitParamKeepsPhysicsLoopSpinning)
+{
+  hardware_info_.hardware_parameters["busywait"] = "true";
+
+#if ROS_DISTRO_HUMBLE
+  ASSERT_EQ(interface_->on_init(hardware_info_), hardware_interface::CallbackReturn::SUCCESS);
+#else
+  hardware_interface::HardwareComponentInterfaceParams params;
+  params.hardware_info = hardware_info_;
+  ASSERT_EQ(interface_->on_init(params), hardware_interface::CallbackReturn::SUCCESS);
+#endif
+
+  // Skip the start-up work, then compare the CPU time used by the process with the elapsed time.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  const std::clock_t cpu_start = std::clock();
+  const auto wall_start = std::chrono::steady_clock::now();
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+  const double cpu_seconds = static_cast<double>(std::clock() - cpu_start) / CLOCKS_PER_SEC;
+  const double wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall_start).count();
+
+  EXPECT_GT(cpu_seconds / wall_seconds, 0.5) << "The physics loop is sleeping although busywait is enabled";
 }
 
 // ROS parameters (e.g. from --ros-args -p or a params file) must take precedence over the

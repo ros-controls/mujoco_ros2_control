@@ -560,7 +560,7 @@ MujocoSimulation::~MujocoSimulation()
 
 bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::string& model_path,
                                   const std::string& mujoco_model_topic, double sim_speed_factor, bool headless,
-                                  const std::string& camera_tracked_body)
+                                  const std::string& camera_tracked_body, bool busywait)
 {
   explicit_shutdown_requested_.store(false);
   node_ = node;
@@ -678,6 +678,12 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
   // We maintain a pointer to the mutex so that we can lock from here, too.
   // Is this a terrible idea? Maybe, but it lets us use their libraries as is...
   sim_mutex_ = &sim_->mtx;
+
+  {
+    // The UI thread is already running and its "Busy Wait" checkbox is bound to this same field
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    sim_->busywait = busywait;
+  }
 
   // Load the model and data prior to hw registration and starting the physics thread
   sim_->LoadMessage(model_path_.c_str());

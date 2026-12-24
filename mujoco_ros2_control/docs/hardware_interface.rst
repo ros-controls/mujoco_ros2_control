@@ -41,6 +41,10 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: spin the physics loop instead of sleeping between steps. Gives steadier timing at small
+            timesteps, but uses a full CPU core. Defaults to false. -->
+       <param name="busywait">false</param>
+
        <!-- Optional: name of a body for the viewer camera to track on startup. When set, the
             camera starts in tracking mode instead of the default free camera. -->
        <param name="camera_tracked_body">base_link</param>
@@ -79,6 +83,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
      - string
      - ``/mujoco_robot_description``
    * - ``headless``
+     - bool
+     - ``false``
+   * - ``busywait``
      - bool
      - ``false``
    * - ``position_pid_type``
@@ -184,6 +191,27 @@ See ``apply_realtime_thread_settings()`` in
 `realtime_utils.hpp <../include/mujoco_ros2_control/realtime_utils.hpp>`_ for the implementation.
 See `ros2_control docs <https://control.ros.org/master/doc/ros2_control/controller_manager/doc/userdoc.html>`_
 for more information on how to configure your machine.
+
+Busy Waiting
+~~~~~~~~~~~~
+
+By default the physics loop sleeps for a fraction of the timestep between iterations. With small timesteps (for example
+0.5 ms) the CPU core can idle and clock down during those sleeps, which makes every ``mj_step()`` slower. The loop then
+runs several steps in a row to keep up, and logs ``Physics loop caught up with N mj_step() calls``.
+
+Set ``busywait`` to ``true`` to spin instead of sleeping. It sets the initial state of the **Busy Wait** checkbox in the
+Simulate window, which can still be toggled at runtime, and also works in headless mode.
+
+.. code-block:: yaml
+
+   mujoco_ros2_control_node:
+     ros__parameters:
+       busywait: true
+
+.. warning::
+
+   Busy waiting keeps one CPU core at 100% while the simulation runs. When it is combined with ``SCHED_FIFO``, use
+   ``cpu_affinity`` to give the physics thread its own core, otherwise it can starve other threads.
 
 Joints
 ------

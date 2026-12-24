@@ -166,9 +166,20 @@ public:
    *
    * This initializes the Simulate app and starts the UI thread in the background (if not
    * running headless). It also sets up required publishers and services using the provided node.
+   *
+   * @param node Node used for logging, parameters, publishers and services.
+   * @param model_path Path to the MJCF file, or empty to read it from @p mujoco_model_topic.
+   * @param mujoco_model_topic Topic the MJCF is read from when @p model_path is empty.
+   * @param sim_speed_factor Speed scaling, or a negative value to use the rate requested from the UI.
+   * @param headless Run without a GUI window.
+   * @param camera_tracked_body Body the viewer camera tracks on startup, or empty for the free camera.
+   * @param busywait Initial value of the "Busy Wait" option of the Simulate app. When true, the running physics
+   *                 loop spins instead of sleeping between iterations, which uses a full CPU core.
+   * @return true if the simulation was initialized, false otherwise.
    */
   bool initialize(rclcpp::Node::SharedPtr node, const std::string& model_path, const std::string& mujoco_model_topic,
-                  double sim_speed_factor, bool headless, const std::string& camera_tracked_body);
+                  double sim_speed_factor, bool headless, const std::string& camera_tracked_body,
+                  bool busywait = false);
 
   /**
    * @brief Apply a keyframe to the simulation by name.
