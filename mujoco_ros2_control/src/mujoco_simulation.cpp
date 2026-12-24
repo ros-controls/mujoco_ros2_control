@@ -1849,26 +1849,40 @@ void MujocoSimulation::physics_loop()
   }
 }
 
+bool MujocoSimulation::update_control_clock(const rclcpp::Time& time)
+{
+  if (!control_clock_ || !control_clock_->ros_time_is_active())
+  {
+    return false;
+  }
+
+  // A message that is still on its way would set the clock back when it arrives
+  const auto give_up_time = std::chrono::steady_clock::now() + kClockMessagePeriod;
+  while (control_clock_->now().nanoseconds() < clock_message_time_)
+  {
+    if (std::chrono::steady_clock::now() >= give_up_time)
+    {
+      return false;
+    }
+    std::this_thread::yield();
+  }
+
+  const std::lock_guard<std::mutex> lock(control_clock_->get_clock_mutex());
+  if (rcl_set_ros_time_override(control_clock_->get_clock_handle(), time.nanoseconds()) != RCL_RET_OK)
+  {
+    rcl_reset_error();
+    return false;
+  }
+  return true;
+}
+
 void MujocoSimulation::publish_clock()
 {
   const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time);
 
-  // Wake the control loop first, so that it does not wait for the message to be sent
-  const bool sets_control_clock = control_clock_ && control_clock_->ros_time_is_active();
-  if (sets_control_clock)
-  {
-    const std::lock_guard<std::mutex> lock(control_clock_->get_clock_mutex());
-    if (rcl_set_ros_time_override(control_clock_->get_clock_handle(), sim_time.nanoseconds()) != RCL_RET_OK)
-    {
-      RCLCPP_ERROR_THROTTLE(get_logger(), *node_->get_clock(), 1000, "Failed to update the control clock: %s",
-                            rcl_get_error_string().str);
-      rcl_reset_error();
-    }
-  }
-
   // Limit the rate on average, so that a step that comes slightly early at normal speed keeps its message
   const auto now = std::chrono::steady_clock::now();
-  if (sets_control_clock && now + kClockMessagePeriod < next_clock_message_)
+  if (now + kClockMessagePeriod < next_clock_message_ && update_control_clock(sim_time))
   {
     clock_message_pending_ = true;
     return;
@@ -1879,6 +1893,7 @@ void MujocoSimulation::publish_clock()
   sim_time_msg.clock = sim_time;
   clock_publisher_->publish(sim_time_msg);
   clock_message_pending_ = false;
+  clock_message_time_ = sim_time.nanoseconds();
 }
 
 void MujocoSimulation::update_sim_display()

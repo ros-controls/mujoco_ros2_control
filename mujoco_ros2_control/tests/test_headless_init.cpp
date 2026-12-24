@@ -297,7 +297,7 @@ TEST_F(HeadlessInitTest, PhysicsWaitsForWrite)
   }
 }
 
-// The period comes from a clock that also follows the /clock topic, so it can be negative when a message arrives late.
+// The sim time, and with it the clock behind the period, can go back when a saved state is loaded.
 TEST_F(HeadlessInitTest, PidAcceptsNegativePeriod)
 {
   const std::string gains_path = "/tmp/test_headless_init_pid.yaml";

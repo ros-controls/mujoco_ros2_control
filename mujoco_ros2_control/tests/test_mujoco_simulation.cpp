@@ -518,26 +518,6 @@ TEST_F(MujocoSimulationTest, PhysicsAdvancesExactlyOneControlPeriodPerCommand)
   }
 }
 
-// Nothing subscribes to /clock for this clock, so only a direct update can wake the sleeper.
-TEST_F(MujocoSimulationTest, StepsUpdateTheControlClockDirectly)
-{
-  ASSERT_TRUE(initialize_sim());
-  auto clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
-  ASSERT_EQ(rcl_enable_ros_time_override(clock->get_clock_handle()), RCL_RET_OK);
-  sim_->set_control_clock(clock);
-
-  auto wake_up =
-      std::async(std::launch::async, [&]() { return clock->sleep_until(rclcpp::Time(0, 100000000, RCL_ROS_TIME)); });
-  sim_->start_physics_thread();
-  const auto status = wake_up.wait_for(std::chrono::seconds(5));
-  EXPECT_EQ(status, std::future_status::ready) << "The control loop would never wake up";
-  if (status != std::future_status::ready)
-  {
-    ASSERT_EQ(rcl_set_ros_time_override(clock->get_clock_handle(), 1000000000), RCL_RET_OK);
-  }
-  EXPECT_TRUE(wake_up.get());
-}
-
 TEST_F(MujocoSimulationTest, StepSimulationWaitsForTheControlLoop)
 {
   ASSERT_TRUE(initialize_sim());
@@ -656,6 +636,45 @@ TEST_F(MujocoSimulationTest, SynchronizedStepsMatchPlainSteps)
   }
 }
 
+// The clock is updated directly and by /clock. A message that arrives late must not set it back, because the control
+// loop would compute with a negative period.
+TEST_F(MujocoSimulationTest, ControlClockNeverGoesBack)
+{
+  ASSERT_TRUE(sim_->initialize(node_, kTestModelPath, "/mujoco_robot_description", 20.0, true, ""));
+  sim_->set_control_period(sim_->model()->opt.timestep);
+  const auto control_node = std::make_shared<rclcpp::Node>(
+      "control", rclcpp::NodeOptions().parameter_overrides({ rclcpp::Parameter("use_sim_time", true) }));
+  const auto clock = control_node->get_clock();
+  sim_->set_control_clock(clock);
+
+  std::atomic<bool> done{ false };
+  int steps_back = 0;
+  int advances = 0;
+  std::thread reader([&]() {
+    rcl_time_point_value_t latest = 0;
+    while (!done)
+    {
+      const auto now = clock->now().nanoseconds();
+      steps_back += now < latest;
+      advances += now > latest;
+      latest = now;
+    }
+  });
+  sim_->start_physics_thread();
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (std::chrono::steady_clock::now() < end)
+  {
+    sim_->copy_control_state(state);
+    sim_->control_step_done(state.time);
+    std::this_thread::yield();
+  }
+  done = true;
+  reader.join();
+  EXPECT_EQ(steps_back, 0);
+  EXPECT_GT(advances, 2000) << "Only updated by the 1000 messages of this second";
+}
+
 // Sending a message for every step limits the speed of the simulation, so /clock has a maximum rate. Its last message
 // must still be the current time when the simulation stops.
 TEST_F(MujocoSimulationTest, ClockTopicHasAMaximumRate)
@@ -671,9 +690,9 @@ TEST_F(MujocoSimulationTest, ClockTopicHasAMaximumRate)
   const auto start = std::chrono::steady_clock::now();
   const double timestep = sim_->model()->opt.timestep;
   sim_->set_control_period(timestep);
-  auto clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
-  ASSERT_EQ(rcl_enable_ros_time_override(clock->get_clock_handle()), RCL_RET_OK);
-  sim_->set_control_clock(clock);
+  const auto control_node = std::make_shared<rclcpp::Node>(
+      "control", rclcpp::NodeOptions().parameter_overrides({ rclcpp::Parameter("use_sim_time", true) }));
+  sim_->set_control_clock(control_node->get_clock());
   sim_->start_physics_thread();
   ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > 0; }));
   mujoco_ros2_control::MujocoSimulation::ControlState state;

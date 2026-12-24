@@ -1266,7 +1266,7 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
   // are staged with their current values rather than a possibly stale snapshot.
   mju_copy(control_data->ctrl, control_state_.ctrl.data(), static_cast<int>(control_state_.ctrl.size()));
 
-  // The clock behind the period can be set back by a late /clock message, and the PIDs throw on a negative period
+  // The PIDs throw on a negative period, which occurs when the sim time goes back, e.g. when a saved state is loaded
   const rclcpp::Duration pid_period = std::max(period, rclcpp::Duration(0, 0));
 
   // Update control data based on the latest readings

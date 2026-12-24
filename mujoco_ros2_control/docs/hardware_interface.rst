@@ -159,8 +159,8 @@ Synchronization with the control loop
 By default the physics and the control loop run in lockstep. A command computed from the state at sim time ``t`` is applied
 to every physics step from ``t`` to the end of that control period, and the physics never runs ahead on an old command.
 
-After every step the physics updates the clock of the controller manager directly, which wakes the control loop without
-waiting for the ``/clock`` topic. At the end of a control period the physics waits until ``write()``
+The physics publishes ``/clock`` at most 1000 times per second (wall time). For the steps in between, it updates the clock
+of the controller manager directly, so the control loop also wakes up in time in a faster simulation. At the end of a control period the physics waits until ``write()``
 has staged the next command. This works with any control node that uses simulation time.
 
 While the control loop computes the command, the physics already computes the part of the next step that does not depend on

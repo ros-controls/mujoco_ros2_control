@@ -486,7 +486,18 @@ private:
   void step();
 
   /**
-   * @brief Publish the current sim time to /clock.
+   * @brief Sets the clock of the control loop to @p time, once it has received the last /clock message.
+   *
+   * @return false if the clock has to be updated by a /clock message instead, because it does not use simulation time
+   * or because the last message has not arrived in time.
+   */
+  bool update_control_clock(const rclcpp::Time& time);
+
+  /**
+   * @brief Moves the control loop and the other nodes to the current sim time.
+   *
+   * Sends a /clock message, or only updates the clock of the control loop if the last message was sent less than
+   * kClockMessagePeriod ago.
    */
   void publish_clock();
 
@@ -686,6 +697,7 @@ private:
   std::shared_ptr<rclcpp::Publisher<rosgraph_msgs::msg::Clock>> clock_publisher_;
   std::chrono::steady_clock::time_point next_clock_message_{};
   bool clock_message_pending_{ false };
+  rcl_time_point_value_t clock_message_time_{ 0 };
 
   // Mutex used inside simulate.h for protecting model/data, we keep a reference
   // here to protect access to shared data.
