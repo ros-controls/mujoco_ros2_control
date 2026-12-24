@@ -77,6 +77,17 @@ inline std::chrono::microseconds physics_loop_sleep_duration(double timestep)
 }
 
 /**
+ * @brief Converts simulation time to a ROS time, rounded to the nearest nanosecond.
+ *
+ * @param sim_time Simulation time (mjData::time) in seconds.
+ * @return The equivalent time on the ROS clock.
+ */
+inline rclcpp::Time sim_time_to_ros(double sim_time)
+{
+  return rclcpp::Time(static_cast<int64_t>(std::llround(sim_time * 1e9)), RCL_ROS_TIME);
+}
+
+/**
  * @brief ROS 2-based container for the mujoco Simulate application.
  *
  * This class wraps the MuJoCo simulation and Simulate application, while providing necessary

@@ -1764,13 +1764,8 @@ void MujocoSimulation::physics_loop()
 
 void MujocoSimulation::publish_clock()
 {
-  auto sim_time = mj_data_->time;
-  int32_t sim_time_sec = static_cast<int32_t>(std::floor(sim_time));
-  uint32_t sim_time_nanosec = static_cast<uint32_t>((sim_time - sim_time_sec) * 1e9);
-  rclcpp::Time sim_time_ros(sim_time_sec, sim_time_nanosec, RCL_ROS_TIME);
-
   rosgraph_msgs::msg::Clock sim_time_msg;
-  sim_time_msg.clock = sim_time_ros;
+  sim_time_msg.clock = sim_time_to_ros(mj_data_->time);
 // fixing for different naming convention on humble vs everything else
 #if ROS_DISTRO_HUMBLE
   clock_realtime_publisher_->tryPublish(sim_time_msg);

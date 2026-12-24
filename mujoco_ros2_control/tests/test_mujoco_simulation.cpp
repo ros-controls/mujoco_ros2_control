@@ -101,6 +101,22 @@ TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)
   EXPECT_EQ(physics_loop_sleep_duration(0.01), microseconds(1000));
 }
 
+// Truncating instead of rounding publishes some ticks 1 ns early, so that a control loop sleeping until
+// exactly one period later misses the tick.
+TEST(SimTimeConversion, ConsecutiveTicksAreExactlyOneTimestepApart)
+{
+  using mujoco_ros2_control::sim_time_to_ros;
+  double sim_time = 0.0;
+  int64_t previous = 0;
+  for (int i = 0; i < 100000; ++i)
+  {
+    sim_time += 0.0005;
+    const int64_t current = sim_time_to_ros(sim_time).nanoseconds();
+    ASSERT_EQ(current - previous, 500000) << "at step " << i;
+    previous = current;
+  }
+}
+
 TEST(RenderLoopExitHandler, RequestsSimulationExitAndShutsOwningContext)
 {
   auto context = std::make_shared<rclcpp::Context>();
