@@ -1623,8 +1623,10 @@ void MujocoSimulation::physics_loop()
           bool misaligned = std::abs(Seconds(elapsedCPU).count() / speedFactor - elapsedSim) > kSyncMisalign;
 
           // out-of-sync (for any reason): reset sync times, step
-          if (elapsedSim < 0 || elapsedCPU.count() < 0 || syncCPU.time_since_epoch().count() == 0 || misaligned ||
-              sim_->speed_changed)
+          // The check made before taking the lock is not enough: the simulation may have been resumed or changed since.
+          if (control_gate_.is_open(mj_data_->time) &&
+              (elapsedSim < 0 || elapsedCPU.count() < 0 || syncCPU.time_since_epoch().count() == 0 || misaligned ||
+               sim_->speed_changed))
           {
             // re-sync
             syncCPU = startCPU;

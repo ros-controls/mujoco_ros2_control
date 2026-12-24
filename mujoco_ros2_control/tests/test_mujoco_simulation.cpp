@@ -556,6 +556,27 @@ TEST_F(MujocoSimulationTest, StepSimulationWaitsForTheControlLoop)
   EXPECT_EQ(sim_->step_count(), before + 4);
 }
 
+// Resuming re-synchronizes the simulation with the wall time by taking a step, which must respect the period as well.
+TEST_F(MujocoSimulationTest, ResumingDoesNotStepPastTheControlPeriod)
+{
+  ASSERT_TRUE(initialize_sim());
+  const double control_period = 5 * sim_->model()->opt.timestep;
+  sim_->set_control_period(control_period);
+  ASSERT_TRUE(start_paused());
+  ASSERT_TRUE(set_paused(true)) << "Creates the client before the simulation is held";
+
+  const uint64_t before = sim_->step_count();
+  sim_->control_step_done(sim_->data()->time - control_period);
+  {
+    // Hold the physics thread at a point where it still considers the simulation paused
+    const std::unique_lock<std::recursive_mutex> lock(sim_->mutex());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_TRUE(set_paused(false));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_EQ(sim_->step_count(), before) << "Stepped without a command for this control period";
+}
+
 TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
 {
   ASSERT_TRUE(initialize_sim());
