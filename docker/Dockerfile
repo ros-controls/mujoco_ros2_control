@@ -47,13 +47,10 @@ WORKDIR ${ROS_WS}
 # Copy package manifests for installing rosdeps
 COPY --from=package-manifests /src/ ${ROS_WS}/src/mujoco_ros2_control
 
-# NOTE: Upgrade here too: the layer above may be cached with older ROS packages, which are not ABI compatible with the
-# newer ones that rosdep installs when only a package.xml changes.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     source /opt/ros/${ROS_DISTRO}/setup.bash && \
     apt-get update && \
-    apt-get dist-upgrade -y && \
     rosdep update && \
     rosdep install -iy --from-paths src/
 
