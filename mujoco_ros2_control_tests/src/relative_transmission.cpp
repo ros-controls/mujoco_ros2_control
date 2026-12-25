@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <sstream>  // Humble's transmission_interface/accessor.hpp uses std::stringstream without including it
 #include <stdexcept>
 #include <string>
 #include <vector>
