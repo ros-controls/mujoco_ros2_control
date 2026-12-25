@@ -31,9 +31,9 @@ namespace mujoco_ros2_control_plugins
  *
  * - `update_read()` runs on the ros2_control control thread, once per `read()` cycle, before the
  *   state is handed to ros2_control. `data` holds only the per-step control state (`time`, `qpos`,
- *   `qvel`, `act`, `qfrc_actuator`, `sensordata`, `ctrl`); everything else is stale. Plugins run in
- *   order and each sees the previous one's changes. Use this to post-process states or sensors,
- *   e.g. compensating a force/torque sensor.
+ *   `qvel`, `act`, `qfrc_actuator`, `actuator_force`, `sensordata`, `ctrl`); everything else is
+ *   stale. Plugins run in order and each sees the previous one's changes. Use this to post-process
+ *   states or sensors, e.g. compensating a force/torque sensor.
  * - `update_write()` runs on the ros2_control control thread, once per `write()` cycle. `data` is a
  *   recent snapshot, not the live `mj_data_`. Use this for anything that doesn't need to run on
  *   exactly one physics step, e.g. publishing sensor data or servicing a trigger.
@@ -70,8 +70,9 @@ public:
    * ros2_control. Default does nothing.
    *
    * Only the control state fields of `data` are valid (`time`, `qpos`, `qvel`, `act`,
-   * `qfrc_actuator`, `sensordata`, `ctrl`), all from the same physics step. Derived quantities
-   * (e.g. `site_xpos`) are stale: call `mj_kinematics()` or similar on `data` if needed.
+   * `qfrc_actuator`, `actuator_force`, `sensordata`, `ctrl`), all from the same physics step.
+   * Derived quantities (e.g. `site_xpos`) are stale: call `mj_kinematics()` or similar on `data` if
+   * needed.
    * Changes to the control state fields are what ros2_control reads.
    *
    * @param model Pointer to the MuJoCo model

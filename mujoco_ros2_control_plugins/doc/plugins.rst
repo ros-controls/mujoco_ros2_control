@@ -780,10 +780,10 @@ Plugin Lifecycle
 2. **Update read** (``update_read``, optional): Called once per ``ros2_control`` ``read()``
    cycle, on the control thread, before the state is handed to ``ros2_control``. ``data`` holds
    only the latest control state (``time``, ``qpos``, ``qvel``, ``act``, ``qfrc_actuator``,
-   ``sensordata``, ``ctrl``), all from the same physics step; derived quantities such as
-   ``site_xpos`` are stale, so call ``mj_kinematics()`` on ``data`` if you need them. Plugins run
-   in order, each sees the previous one's changes, and the result is what the state interfaces
-   report. ``FtsGravCompPlugin`` uses this hook.
+   ``actuator_force``, ``sensordata``, ``ctrl``), all from the same physics step; derived
+   quantities such as ``site_xpos`` are stale, so call ``mj_kinematics()`` on ``data`` if you need
+   them. Plugins run in order, each sees the previous one's changes, and the result is what the
+   state interfaces report. ``FtsGravCompPlugin`` uses this hook.
 3. **Update write** (``update_write``, optional): Called once per ``ros2_control`` ``write()``
    cycle, on the control thread, right before the commands are sent to the simulation, so it can
    read and rewrite ``ctrl``/``qfrc_applied``. ``data`` is a recent snapshot, not the live
