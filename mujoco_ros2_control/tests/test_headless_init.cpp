@@ -134,6 +134,26 @@ protected:
   std::string test_model_path_;
   hardware_interface::HardwareInfo hardware_info_;
   std::shared_ptr<mujoco_ros2_control::MujocoSystemInterface> interface_;
+
+  hardware_interface::CallbackReturn initialize_interface()
+  {
+#if ROS_DISTRO_HUMBLE
+    return interface_->on_init(hardware_info_);
+#else
+    hardware_interface::HardwareComponentInterfaceParams params;
+    params.hardware_info = hardware_info_;
+    return interface_->on_init(params);
+#endif
+  }
+
+  double sim_time()
+  {
+    mjData* data = nullptr;
+    interface_->get_data(data);
+    const double value = data->time;
+    mj_deleteData(data);
+    return value;
+  }
 };
 
 TEST_F(HeadlessInitTest, HeadlessInitialization)
@@ -261,6 +281,71 @@ TEST_F(HeadlessInitTest, SpeedFactorParamInitialization)
   // sim_time should have advanced from zero
   EXPECT_GT(test_data->time, 0.0) << "Simulation time did not advance with sim_speed_factor=0.5";
 }
+
+#if !ROS_DISTRO_HUMBLE
+// After write(), the physics must stop at the end of the control period and wait for the next command.
+TEST_F(HeadlessInitTest, PhysicsWaitsForWrite)
+{
+  hardware_info_.rw_rate = 100;  // 5 steps of 2 ms
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Time time(0, 0, RCL_ROS_TIME);
+  const rclcpp::Duration period(std::chrono::milliseconds(10));
+  const auto run_cycle = [&]() {
+    interface_->read(time, period);
+    interface_->write(time, period);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    return sim_time();
+  };
+  double previous = run_cycle();  // Catches a running simulation
+  for (int i = 0; i < 4; ++i)
+  {
+    const double current = run_cycle();
+    EXPECT_NEAR(current - previous, 0.01, 1e-9) << "in cycle " << i;
+    previous = current;
+  }
+}
+
+// The sim time, and with it the clock behind the period, can go back when a saved state is loaded.
+TEST_F(HeadlessInitTest, PidAcceptsNegativePeriod)
+{
+  const std::string gains_path = "/tmp/test_headless_init_pid.yaml";
+  std::ofstream(gains_path) << "/**:\n  ros__parameters:\n    pid_gains.velocity.hinge: {p: 2.0, i: 0.0, d: 0.0}\n";
+  std::ofstream(test_model_path_)
+      << R"(<mujoco><worldbody><body><joint name="hinge"/><geom size="0.1"/></body></worldbody>
+<actuator><motor name="motor" joint="hinge"/></actuator></mujoco>)";
+  hardware_info_.hardware_parameters["pids_config_file"] = gains_path;
+  hardware_interface::ComponentInfo joint;
+  joint.name = "hinge";
+  joint.type = "joint";
+  joint.command_interfaces.resize(1);
+  joint.command_interfaces[0].name = "velocity";
+  joint.state_interfaces = joint.command_interfaces;
+  hardware_info_.joints.push_back(joint);
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
+  std::filesystem::remove(gains_path);
+  const auto commands = interface_->on_export_command_interfaces();
+  ASSERT_EQ(interface_->perform_command_mode_switch({ "hinge/velocity" }, {}), hardware_interface::return_type::OK);
+
+  const rclcpp::Time time(0, 0, RCL_ROS_TIME);
+  interface_->read(time, rclcpp::Duration(0, 0));
+  EXPECT_NO_THROW(interface_->write(time, rclcpp::Duration(std::chrono::milliseconds(-1))));
+}
+
+TEST_F(HeadlessInitTest, SyncWithControlCanBeDisabled)
+{
+  hardware_info_.rw_rate = 100;
+  hardware_info_.hardware_parameters["sync_with_control"] = "false";
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Duration period(std::chrono::milliseconds(10));
+  interface_->read(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
+  interface_->write(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
+  const double before = sim_time();
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  EXPECT_GT(sim_time() - before, 0.02);
+}
+#endif
 
 // ROS parameters (e.g. from --ros-args -p or a params file) must take precedence over the
 // URDF <hardware><param> values, so users don't have to edit the URDF to change them.

@@ -19,17 +19,20 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <mujoco/mujoco.h>
 #include <rclcpp/rclcpp.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
 
 #include <mujoco_ros2_control/mujoco_simulation.hpp>
 #include <mujoco_ros2_control_msgs/msg/free_joint_state.hpp>
@@ -91,6 +94,27 @@ void write_test_model()
 constexpr double TEST_TOLERANCE = 1e-9;
 }  // namespace
 
+TEST(SimTime, StepsAreExactlyOneTimestepApartInALongRun)
+{
+  const double timestep = 0.0005;
+  double sim_time = 20000.0;
+  int64_t previous = mujoco_ros2_control::sim_time_to_ros(sim_time).nanoseconds();
+  int wrong_periods = 0;
+  for (int i = 0; i < 2000000; ++i)
+  {
+    sim_time = mujoco_ros2_control::nearest_step_time(sim_time + timestep, timestep);
+    const int64_t now = mujoco_ros2_control::sim_time_to_ros(sim_time).nanoseconds();
+    wrong_periods += now - previous != 500000;
+    previous = now;
+  }
+  EXPECT_EQ(wrong_periods, 0);
+}
+
+TEST(SimTime, KeepsATimeBetweenTwoSteps)
+{
+  EXPECT_EQ(mujoco_ros2_control::nearest_step_time(1.0007, 0.002), 1.0007);
+}
+
 TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)
 {
   using mujoco_ros2_control::physics_loop_sleep_duration;
@@ -99,6 +123,54 @@ TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)
   EXPECT_EQ(physics_loop_sleep_duration(0.002), microseconds(400));
   EXPECT_EQ(physics_loop_sleep_duration(0.005), microseconds(1000));
   EXPECT_EQ(physics_loop_sleep_duration(0.01), microseconds(1000));
+}
+
+TEST(PhysicsLoopSleep, WakesWhenTheNextStepIsDue)
+{
+  using mujoco_ros2_control::physics_loop_wake_time;
+  using std::chrono::microseconds;
+  const std::chrono::steady_clock::time_point now{ std::chrono::seconds(100) };
+  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(300)), now + microseconds(300));
+  // Capped so that pause, exit and speed changes are noticed quickly
+  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(5000)), now + microseconds(1000));
+}
+
+TEST(ControlGate, StaysOpenUntilTheFirstCommand)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.set_control_period(0.002);
+  EXPECT_TRUE(gate.is_open(1000.0));
+}
+
+TEST(ControlGate, CoversOneControlPeriodFromTheStateOfTheCommand)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.set_control_period(0.002);
+  gate.open_from(1.0);
+  EXPECT_TRUE(gate.is_open(1.0));
+  EXPECT_TRUE(gate.is_open(1.0015));
+  EXPECT_FALSE(gate.is_open(1.002 - 1e-12)) << "accumulated rounding error must not allow an extra step";
+  EXPECT_FALSE(gate.wait_until_open(1.002, std::chrono::milliseconds(1)));
+  gate.open_from(1.002);
+  EXPECT_TRUE(gate.wait_until_open(1.002, std::chrono::milliseconds(1)));
+}
+
+TEST(ControlGate, ReleaseOpensItUntilTheNextCommand)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.set_control_period(0.002);
+  gate.open_from(1.0);
+  gate.release();
+  EXPECT_TRUE(gate.is_open(5.0));
+  gate.open_from(5.0);
+  EXPECT_FALSE(gate.is_open(5.002));
+}
+
+TEST(ControlGate, WithoutAControlPeriodItNeverCloses)
+{
+  mujoco_ros2_control::ControlGate gate;
+  gate.open_from(1.0);
+  EXPECT_TRUE(gate.is_open(5.0));
 }
 
 TEST(RenderLoopExitHandler, RequestsSimulationExitAndShutsOwningContext)
@@ -153,7 +225,8 @@ protected:
   {
     write_test_model();
     const auto* test_info = ::testing::UnitTest::GetInstance()->current_test_info();
-    const std::string node_name = std::string("test_sim_") + test_info->name();
+    std::string node_name = std::string("test_sim_") + test_info->name();
+    std::replace(node_name.begin(), node_name.end(), '/', '_');  // Separates the index of a parameterized test
     node_ = std::make_shared<rclcpp::Node>(node_name);
     executor_ = std::make_unique<rclcpp::executors::MultiThreadedExecutor>();
     executor_->add_node(node_);
@@ -203,9 +276,30 @@ protected:
   }
 
   // initialize the simulation in headless mode with default settings.
-  bool initialize_sim(const std::string& camera_tracked_body = "")
+  bool initialize_sim(const std::string& camera_tracked_body = "", double speed_factor = -1.0)
   {
-    return sim_->initialize(node_, kTestModelPath, "/mujoco_robot_description", -1.0, true, camera_tracked_body);
+    return sim_->initialize(node_, kTestModelPath, "/mujoco_robot_description", speed_factor, true, camera_tracked_body);
+  }
+
+  // Create a node that uses simulation time and let the simulation update its clock. The node has to be kept alive.
+  rclcpp::Node::SharedPtr attach_control_node()
+  {
+    auto control_node = std::make_shared<rclcpp::Node>(
+        "control", rclcpp::NodeOptions().parameter_overrides({ rclcpp::Parameter("use_sim_time", true) }));
+    sim_->set_control_clock(control_node->get_clock());
+    return control_node;
+  }
+
+  // Answer every state with a command, like a control loop, as long as the condition holds.
+  void run_control_loop_while(const std::function<bool()>& condition)
+  {
+    mujoco_ros2_control::MujocoSimulation::ControlState state;
+    while (condition())
+    {
+      sim_->copy_control_state(state);
+      sim_->control_step_done(state.time);
+      std::this_thread::yield();
+    }
   }
 
   // Helper function to poll a condition until it returns true or the timeout expires.
@@ -418,6 +512,223 @@ TEST_F(MujocoSimulationTest, PauseStepUnpause)
   ASSERT_TRUE(set_paused(false));
   ASSERT_TRUE(wait_until([&]() { return sim_->data()->time > time_after_step; }))
       << "Time should advance after unpausing";
+}
+
+TEST_F(MujocoSimulationTest, SimTimeDoesNotAccumulateRoundingErrors)
+{
+  ASSERT_TRUE(initialize_sim("", 20.0));
+  sim_->start_physics_thread();
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  ASSERT_TRUE(wait_until([&]() {
+    sim_->copy_control_state(state);
+    return state.time > 5.0;
+  }));
+  const double timestep = sim_->model()->opt.timestep;
+  EXPECT_EQ(state.time, std::round(state.time / timestep) * timestep);
+}
+
+// The physics must neither skip ahead of the control loop nor stop short of the end of the period.
+TEST_F(MujocoSimulationTest, PhysicsAdvancesExactlyOneControlPeriodPerCommand)
+{
+  ASSERT_TRUE(initialize_sim());
+  const double control_period = 5 * sim_->model()->opt.timestep;
+  sim_->set_control_period(control_period);
+  sim_->start_physics_thread();
+
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  const auto sim_time = [&]() {
+    sim_->copy_control_state(state);
+    return state.time;
+  };
+  ASSERT_TRUE(wait_until([&]() { return sim_time() > 0.1; }))
+      << "The simulation must run freely before the first command";
+
+  // The first command catches a running simulation, so let it stop at the end of the period
+  sim_->control_step_done(sim_time());
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  for (int i = 0; i < 20; ++i)
+  {
+    const double expected = sim_time() + control_period;
+    sim_->control_step_done(sim_time());
+    ASSERT_TRUE(wait_until([&]() { return sim_time() > expected - TEST_TOLERANCE; }, std::chrono::seconds(1),
+                           std::chrono::milliseconds(1)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_NEAR(sim_time(), expected, TEST_TOLERANCE) << "after command " << i;
+  }
+}
+
+TEST_F(MujocoSimulationTest, StepSimulationWaitsForTheControlLoop)
+{
+  ASSERT_TRUE(initialize_sim());
+  const double control_period = 2 * sim_->model()->opt.timestep;
+  sim_->set_control_period(control_period);
+  ASSERT_TRUE(start_paused());
+
+  const uint64_t before = sim_->step_count();
+  sim_->control_step_done(sim_->data()->time);
+  auto step_future = request_steps(4);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(sim_->step_count(), before + 2) << "Stepped past the control period";
+
+  sim_->control_step_done(sim_->data()->time);
+  ASSERT_EQ(step_future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_TRUE(step_future.get()->success);
+  EXPECT_EQ(sim_->step_count(), before + 4);
+}
+
+// Resuming re-synchronizes the simulation with the wall time by taking a step, which must respect the period as well.
+TEST_F(MujocoSimulationTest, ResumingDoesNotStepPastTheControlPeriod)
+{
+  ASSERT_TRUE(initialize_sim());
+  const double control_period = 5 * sim_->model()->opt.timestep;
+  sim_->set_control_period(control_period);
+  ASSERT_TRUE(start_paused());
+  ASSERT_TRUE(set_paused(true)) << "Creates the client before the simulation is held";
+
+  const uint64_t before = sim_->step_count();
+  sim_->control_step_done(sim_->data()->time - control_period);
+  {
+    // Hold the physics thread at a point where it still considers the simulation paused
+    const std::unique_lock<std::recursive_mutex> lock(sim_->mutex());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_TRUE(set_paused(false));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_EQ(sim_->step_count(), before) << "Stepped without a command for this control period";
+}
+
+TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
+{
+  ASSERT_TRUE(initialize_sim());
+  sim_->set_control_period(sim_->model()->opt.timestep);
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([this]() { return sim_->step_count() > 10; }));
+
+  sim_->control_step_done(sim_->data()->time);
+  const uint64_t before = sim_->step_count();
+  EXPECT_TRUE(wait_until([&]() { return sim_->step_count() > before + 100; })) << "The simulation is stuck";
+}
+
+// The physics may compute the part of a step that does not depend on the command while it waits for the command. The
+// result must be the same as that of a plain mj_step(), whatever the integrator and the plugins do.
+class SynchronizedStepsTest : public MujocoSimulationTest, public ::testing::WithParamInterface<std::tuple<int, bool>>
+{
+};
+
+TEST_P(SynchronizedStepsTest, MatchPlainSteps)
+{
+  const auto [integrator, plugin_moves_joint] = GetParam();
+  const auto swing = [](mjData* data) { data->qpos[0] = std::sin(10.0 * data->time); };
+  ASSERT_TRUE(initialize_sim());
+  const_cast<mjModel*>(sim_->model())->opt.integrator = integrator;
+  const double timestep = sim_->model()->opt.timestep;
+  sim_->set_control_period(timestep);
+  if (plugin_moves_joint)
+  {
+    sim_->set_pre_step_callback(swing);
+  }
+
+  mjData* control = nullptr;
+  sim_->copy_physics_data(control);
+  mjData* expected = nullptr;
+  mujoco_ros2_control::MujocoSimulation::ControlState state;
+  const auto step_with_command = [&](double command) {
+    control->ctrl[0] = command;
+    const double start = state.time;
+    sim_->apply_control_data(control);
+    sim_->control_step_done(state.time);
+    return wait_until(
+        [&]() {
+          sim_->copy_control_state(state);
+          return state.time > start + 0.5 * timestep;
+        },
+        std::chrono::seconds(1), std::chrono::milliseconds(1));
+  };
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > 10; }));
+  sim_->copy_control_state(state);
+  ASSERT_TRUE(step_with_command(0.0));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  sim_->copy_control_state(state);
+
+  sim_->copy_physics_data(expected);
+  for (int i = 0; i < 100; ++i)
+  {
+    expected->ctrl[0] = 5.0 * std::cos(0.1 * i);
+    if (plugin_moves_joint)
+    {
+      swing(expected);
+    }
+    mj_step(sim_->model(), expected);
+    ASSERT_TRUE(step_with_command(expected->ctrl[0]));
+    ASSERT_NEAR(state.time, expected->time, TEST_TOLERANCE);
+    ASSERT_NEAR(state.qpos[0], expected->qpos[0], 1e-9) << "after step " << i;
+    ASSERT_NEAR(state.qvel[0], expected->qvel[0], 1e-9) << "after step " << i;
+  }
+  mj_deleteData(control);
+  mj_deleteData(expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(IntegratorsWithAndWithoutPlugin, SynchronizedStepsTest,
+                         ::testing::Combine(::testing::Values(mjINT_EULER, mjINT_RK4, mjINT_IMPLICITFAST),
+                                            ::testing::Bool()));
+
+// The clock is updated directly and by /clock. A message that arrives late must not set it back, because the control
+// loop would compute with a negative period.
+TEST_F(MujocoSimulationTest, ControlClockNeverGoesBack)
+{
+  ASSERT_TRUE(initialize_sim("", 20.0));
+  sim_->set_control_period(sim_->model()->opt.timestep);
+  const auto control_node = attach_control_node();
+  const auto clock = control_node->get_clock();
+
+  std::atomic<bool> done{ false };
+  int steps_back = 0;
+  int advances = 0;
+  std::thread reader([&]() {
+    rcl_time_point_value_t latest = 0;
+    while (!done)
+    {
+      const auto now = clock->now().nanoseconds();
+      steps_back += now < latest;
+      advances += now > latest;
+      latest = now;
+    }
+  });
+  sim_->start_physics_thread();
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  run_control_loop_while([&]() { return std::chrono::steady_clock::now() < end; });
+  done = true;
+  reader.join();
+  EXPECT_EQ(steps_back, 0);
+  EXPECT_GT(advances, 2000) << "Only updated by the 1000 messages of this second";
+}
+
+// Sending a message for every step limits the speed of the simulation, so /clock has a maximum rate. Its last message
+// must still be the current time when the simulation stops.
+TEST_F(MujocoSimulationTest, ClockTopicHasAMaximumRate)
+{
+  ASSERT_TRUE(initialize_sim("", 20.0));
+  std::atomic<int> messages{ 0 };
+  std::atomic<double> last_time{ 0.0 };
+  auto subscription = node_->create_subscription<rosgraph_msgs::msg::Clock>(
+      "/clock", rclcpp::QoS(1000), [&](const rosgraph_msgs::msg::Clock& message) {
+        ++messages;
+        last_time = rclcpp::Time(message.clock).seconds();
+      });
+  const auto start = std::chrono::steady_clock::now();
+  sim_->set_control_period(sim_->model()->opt.timestep);
+  const auto control_node = attach_control_node();
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > 0; }));
+  run_control_loop_while([&]() { return sim_->step_count() < 2000; });
+  ASSERT_TRUE(set_paused(true));
+  ASSERT_TRUE(wait_for_pause());
+  const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_LE(messages, elapsed.count() + 10) << "for " << sim_->step_count() << " steps";
+  EXPECT_GT(messages, 0);
+  EXPECT_TRUE(wait_until([&]() { return std::abs(last_time - sim_->data()->time) < TEST_TOLERANCE; }))
+      << last_time << " instead of " << sim_->data()->time;
 }
 
 TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)
