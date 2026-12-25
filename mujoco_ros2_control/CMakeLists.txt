@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.16)
 project(mujoco_ros2_control)
 
 find_package(ros2_control_cmake REQUIRED)
+# Must run before any add_library/add_executable: add_compile_options only affects targets created afterwards.
+set_compiler_options()
+export_windows_symbols()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
@@ -60,8 +63,6 @@ add_library(mujoco_ros2_control SHARED
     src/mujoco_simulation.cpp
     src/mujoco_system_interface.cpp
 )
-set_compiler_options()
-export_windows_symbols()
 # Ensure MuJoCo library can be found at runtime regardless of how it was installed above.
 # mujoco_vendor installs libmujoco.so under opt/mujoco_vendor/lib/ relative to the
 # install prefix, so that directory must be in the RPATH alongside the standard lib/.

@@ -2,6 +2,16 @@
 Changelog for package mujoco_ros2_control
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.1.5 (2026-12-08)
+------------------
+* Allow overriding simulator hardware parameters with ROS parameters (`#334 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/334>`_)
+* Add per-sensor update_rate parameter (`#330 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/330>`_)
+* Fix race condition between MultiThreadedExecutor and test service clients (`#336 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/336>`_)
+* Properly process meshes with same names but different scales (`#339 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/339>`_)
+* Cleanup build with new vars from mujoco_vendor (`#245 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/245>`_)
+* Support actuators loaded from mujoco extensions (`#327 <https://github.com/pal-robotics-forks/mujoco_ros2_control/issues/327>`_)
+* Contributors: Aadil Khan, Erik Holum, Nathan Dunkelberger, Sai Kishor Kothakota
+
 0.1.4 (2026-10-29)
 ------------------
 * Add update_read/update_write plugin hooks and fix FTS gravity compensation (`#328 <https://github.com/ros-controls/mujoco_ros2_control/issues/328>`_)

@@ -253,6 +253,19 @@ double get_actuator_velocity(const mjModel* mj_model, const MuJoCoActuatorData& 
 }
 
 /**
+ * @brief Whether a transmission only reads this actuator, which is commanded from elsewhere (ActuatorInfo::read_only).
+ * Always false on Humble, whose ros2_control doesn't have the attribute.
+ */
+bool is_read_only([[maybe_unused]] const hardware_interface::ActuatorInfo& actuator)
+{
+#if ROS_DISTRO_HUMBLE
+  return false;
+#else
+  return actuator.read_only;
+#endif
+}
+
+/**
  * @brief Get the corresponding actuator names for a given joint name used in the transmissions.
  * @param joint_name The name of the joint.
  * @param hardware_info The hardware information containing transmissions.
@@ -277,11 +290,15 @@ std::vector<std::string> get_joint_actuator_names(const std::string& joint_name,
                       joint_name.c_str(), transmission.name.c_str());
           return { joint_name };
         }
-        // Otherwise the joint is driven through the transmission: it maps to all the transmission's actuators
+        // Otherwise the joint is driven through the transmission: it maps to the transmission's actuators, except
+        // the read_only ones, which the transmission only reads and which are commanded from elsewhere
         std::vector<std::string> actuator_names;
         for (const auto& actuator : transmission.actuators)
         {
-          actuator_names.push_back(actuator.name);
+          if (!is_read_only(actuator))
+          {
+            actuator_names.push_back(actuator.name);
+          }
         }
         RCLCPP_INFO(rclcpp::get_logger("MujocoSystemInterface"), "%s",
                     fmt::format("Found transmission for joint '{}', mapping to actuators : [{}]", joint_name,
@@ -454,11 +471,19 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   // Check for headless mode
   const bool headless = hardware_interface::parse_bool(get_hardware_parameter("headless").value_or("false"));
 
+  // Selects how position PID controllers compute their derivative term
+  position_pid_derivative_on_measurement_ = parse_position_pid_derivative_on_measurement(
+      get_hardware_parameter_or("position_pid_type", "derivative_on_error"));
+
   const std::string mujoco_model_topic = get_hardware_parameter_or("mujoco_model_topic", "/mujoco_robot_description");
+
+  // Optional: body for the viewer camera to track on startup
+  const std::string camera_tracked_body = get_hardware_parameter_or("camera_tracked_body", "");
 
   // Construct the simulation wrapper with the loaded parameters.
   simulation_ = std::make_unique<MujocoSimulation>();
-  if (!simulation_->initialize(get_node(), model_path, mujoco_model_topic, sim_speed_factor, headless))
+  if (!simulation_->initialize(get_node(), model_path, mujoco_model_topic, sim_speed_factor, headless,
+                               camera_tracked_body))
   {
     return hardware_interface::CallbackReturn::ERROR;
   }
@@ -1140,6 +1165,13 @@ hardware_interface::return_type MujocoSystemInterface::read(const rclcpp::Time& 
       actuator_state.effort_interface.state_ = mj_model->actuator_gear[6 * actuator_state.mj_actuator_id] *
                                                control_state_.actuator_force[actuator_state.mj_actuator_id];
     }
+    // Perturb only the exported states (what joint_state_broadcaster/controllers read via HW_IF_POSITION/
+    // HW_IF_VELOCITY/HW_IF_EFFORT); control_state_.qpos/qvel/qfrc_actuator themselves are untouched.
+    add_sensor_noise(actuator_state.position_interface.state_, actuator_state.position_noise_stddev,
+                     actuator_state.noise);
+    add_sensor_noise(actuator_state.velocity_interface.state_, actuator_state.velocity_noise_stddev,
+                     actuator_state.noise);
+    add_sensor_noise(actuator_state.effort_interface.state_, actuator_state.effort_noise_stddev, actuator_state.noise);
     actuator_state_msg_.position.push_back(actuator_state.position_interface.state_);
     actuator_state_msg_.velocity.push_back(actuator_state.velocity_interface.state_);
     actuator_state_msg_.effort.push_back(actuator_state.effort_interface.state_);
@@ -1308,6 +1340,15 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
 #endif
   };
 
+  auto pid_compute_command_with_error_dot = [](auto& pid, const auto& error, const auto& error_dot,
+                                               const auto& period_t) -> double {
+#if ROS_DISTRO_HUMBLE
+    return pid->computeCommand(error, error_dot, period_t);
+#else
+    return pid->compute_command(error, error_dot, period_t);
+#endif
+  };
+
   mjData* control_data = plugin_instances_.empty() ? mj_data_control_ : simulation_->acquire_data_snapshot();
 
   // Mirror the sim's actual ctrl so entries we do not command below (e.g., passive actuators)
@@ -1327,9 +1368,17 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     }
     else if (actuator.is_position_pid_control_enabled)
     {
-      const double error = actuator.position_interface.command_ -
-                           get_actuator_position(simulation_->model(), actuator, control_state_.qpos.data());
-      control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.pos_pid, error, period);
+      const double error = actuator.position_interface.command_ - actuator.position_interface.state_;
+      if (position_pid_derivative_on_measurement_)
+      {
+        const double error_dot = -actuator.velocity_interface.state_;
+        control_data->ctrl[actuator.mj_actuator_id] =
+            pid_compute_command_with_error_dot(actuator.pos_pid, error, error_dot, period);
+      }
+      else
+      {
+        control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.pos_pid, error, period);
+      }
     }
     else if (actuator.is_velocity_control_enabled)
     {
@@ -1337,8 +1386,7 @@ hardware_interface::return_type MujocoSystemInterface::write(const rclcpp::Time&
     }
     else if (actuator.is_velocity_pid_control_enabled)
     {
-      const double error = actuator.velocity_interface.command_ -
-                           get_actuator_velocity(simulation_->model(), actuator, control_state_.qvel.data());
+      const double error = actuator.velocity_interface.command_ - actuator.velocity_interface.state_;
       control_data->ctrl[actuator.mj_actuator_id] = pid_compute_command(actuator.vel_pid, error, period);
     }
     else if (actuator.is_effort_control_enabled)
@@ -1424,6 +1472,56 @@ void MujocoSystemInterface::joint_command_to_actuator_command()
   // set the commands to the MuJoCo actuators
   std::for_each(mujoco_actuator_data_.begin(), mujoco_actuator_data_.end(),
                 [](auto& actuator_interface) { actuator_interface.copy_command_from_transmission(); });
+}
+
+void MujocoSystemInterface::configure_actuator_noise(MuJoCoActuatorData& actuator_data) const
+{
+  const auto joint_info = get_joint_from_info(get_hardware_info(), actuator_data.joint_name);
+  if (!joint_info)
+  {
+    return;
+  }
+  actuator_data.noise.distribution = get_noise_distribution(*joint_info);
+
+  // Parses one `<interface_label>_noise_stddev` param into *stddev_out, leaving it at 0 (disabled) and
+  // warning on an invalid or negative value.
+  const auto configure_field = [&](const char* interface_label, double& stddev_out) {
+    const std::string param_name = std::string(interface_label) + "_noise_stddev";
+    const std::string stddev_str = get_component_parameter_or(*joint_info, param_name, "0.0");
+    double stddev = 0.0;
+    try
+    {
+      stddev = std::stod(stddev_str);
+    }
+    catch (const std::exception&)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "Joint '%s' has an invalid %s '%s', it must be a number. Disabling %s state noise for this "
+                  "joint.",
+                  actuator_data.joint_name.c_str(), param_name.c_str(), stddev_str.c_str(), interface_label);
+      return;
+    }
+    if (stddev < 0.0)
+    {
+      RCLCPP_WARN(get_logger(),
+                  "Joint '%s' has a negative %s (%f), it must be >= 0. Disabling %s state noise for this "
+                  "joint.",
+                  actuator_data.joint_name.c_str(), param_name.c_str(), stddev, interface_label);
+      return;
+    }
+
+    stddev_out = stddev;
+    if (stddev > 0.0)
+    {
+      RCLCPP_INFO(get_logger(), "Joint '%s' exported %s state is using '%s' noise with stddev: %f",
+                  actuator_data.joint_name.c_str(), interface_label,
+                  actuator_data.noise.distribution == NoiseDistribution::kUniform ? "uniform" : "gaussian", stddev);
+    }
+  };
+
+  configure_field("position", actuator_data.position_noise_stddev);
+  configure_field("velocity", actuator_data.velocity_noise_stddev);
+  configure_field("effort", actuator_data.effort_noise_stddev);
 }
 
 bool MujocoSystemInterface::register_mujoco_actuators()
@@ -1545,6 +1643,7 @@ bool MujocoSystemInterface::register_mujoco_actuators()
       actuator_data.mj_joint_type = simulation_->model()->jnt_type[target_id];
     }
     actuator_data.actuator_type = getActuatorType(simulation_->model(), actuator_data.mj_actuator_id);
+    configure_actuator_noise(actuator_data);
 
     // Initialize PID controllers for actuators that have them configured
     const auto initialize_position_pids = [&]() -> bool {
@@ -1616,6 +1715,7 @@ bool MujocoSystemInterface::register_mujoco_actuators()
       passive_actuator.mj_vel_adr = simulation_->model()->jnt_dofadr[jnt_id];
       passive_actuator.mj_joint_type = simulation_->model()->jnt_type[jnt_id];
       passive_actuator.actuator_type = ActuatorType::PASSIVE;
+      configure_actuator_noise(passive_actuator);
       mujoco_actuator_data_.push_back(passive_actuator);
     }
   }
@@ -2588,6 +2688,11 @@ void MujocoSystemInterface::get_model(mjModel*& dest)
 void MujocoSystemInterface::get_data(mjData*& dest)
 {
   simulation_->copy_physics_data(dest);
+}
+
+mjvCamera MujocoSystemInterface::get_camera() const
+{
+  return simulation_->camera();
 }
 
 void MujocoSystemInterface::set_data(mjData* mj_data)
