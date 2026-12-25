@@ -57,6 +57,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include "lodepng.h"
+#include "mujoco_ros2_control/realtime_utils.hpp"
 
 #define ROS_DISTRO_HUMBLE (HARDWARE_INTERFACE_VERSION_MAJOR < 3)
 
@@ -68,6 +69,10 @@ using namespace std::chrono_literals;
 const double kSyncMisalign = 0.1;        // maximum misalignment before re-sync (simulation seconds)
 const double kSimRefreshFraction = 0.7;  // fraction of refresh available for simulation
 const int kErrorLength = 1024;           // load error string length
+// Reference: https://man7.org/linux/man-pages/man2/sched_setparam.2.html
+// Default priority for the physics thread when configuring SCHED_FIFO scheduling, mirroring
+// the controller manager's control loop thread (see mujoco_ros2_control_node.cpp).
+const int kPhysicsSchedPriority = 50;
 
 using Seconds = std::chrono::duration<double>;
 
@@ -862,6 +867,8 @@ void MujocoSimulation::start_physics_thread()
 
   // When the interface is activated, we start the physics engine.
   physics_thread_ = std::thread([this]() {
+    apply_realtime_thread_settings(node_, kPhysicsSchedPriority, "MuJoCo physics thread");
+
     // Load the simulation and do an initial forward pass
     RCLCPP_INFO(get_logger(), "Starting the MuJoCo physics thread...");
     if (this->headless_)
@@ -1514,6 +1521,8 @@ void MujocoSimulation::physics_loop()
   // Track previous simulation time to detect UI-triggered resets
   mjtNum prevSimTime = 0;
 
+  const bool manage_overruns = node_->get_parameter_or<bool>("overruns.manage", false);
+
   // run until asked to exit
   while (!sim_->exitrequest.load())
   {
@@ -1627,6 +1636,9 @@ void MujocoSimulation::physics_loop()
           {
             bool measured = false;
             mjtNum prevSim = mj_data_->time;
+            // counts how many mj_step() calls this single physics_loop() iteration
+            // performs while catching up to wall-clock/speed-factor time.
+            int catchup_step_count = 0;
 
             double refreshTime = kSimRefreshFraction / sim_->refresh_rate;
 
@@ -1635,6 +1647,7 @@ void MujocoSimulation::physics_loop()
             while (Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
                    currentCPU - startCPU < Seconds(refreshTime))
             {
+              ++catchup_step_count;
               // measure slowdown before first step
               if (!measured && elapsedSim)
               {
@@ -1680,6 +1693,16 @@ void MujocoSimulation::physics_loop()
 
               // Update current CPU time for next iteration
               currentCPU = mj::Simulate::Clock::now();
+            }
+
+            // more than one step here means the control loop's next read() will see a
+            // multi-step jump in control_state_ instead of the usual single-step update.
+            if (manage_overruns && catchup_step_count > 1)
+            {
+              RCLCPP_WARN_THROTTLE(get_logger(), *node_->get_clock(), 1000,
+                                   "Physics loop caught up with %d mj_step() calls in a single iteration (wall-clock "
+                                   "%.3f ms).",
+                                   catchup_step_count, Seconds(currentCPU - startCPU).count() * 1000.0);
             }
           }
 
