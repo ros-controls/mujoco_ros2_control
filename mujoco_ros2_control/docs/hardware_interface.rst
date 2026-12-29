@@ -183,10 +183,20 @@ The simulation also runs freely until the first command arrives.
 
 Set ``sync_with_control`` to ``false`` to let the simulation keep its speed regardless of the control loop.
 
+A ``/clock`` message is dropped if the previous one is still being published. The control loop does not miss that step in
+lockstep, because its clock is then updated directly. The total number of dropped messages is available as
+``<hardware component name>.dropped_clock_messages`` in the
+`introspection data of ros2_control <https://control.ros.org/master/doc/ros2_control/doc/introspection.html>`_, for example
+to plot it in PlotJuggler or to print it with:
+
+.. code-block:: bash
+
+   ros2 topic echo /controller_manager/introspection_data/full
+
 .. note::
 
-   Synchronization is not available on Humble. If the ``rw_rate`` of the hardware component is set, it should divide the
-   update rate of the controller manager.
+   Synchronization and the introspection data are not available on Humble. If the ``rw_rate`` of the hardware component is
+   set, it should divide the update rate of the controller manager.
 
 Joints
 ------

@@ -19,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -410,6 +411,27 @@ TEST_F(MujocoSystemInterfaceTest, IntVelocityActuatorSupportsVelocityCommandInte
   mj_deleteData(data);
   mj_deleteModel(model);
 }
+
+#if !ROS_DISTRO_HUMBLE
+TEST_F(MujocoSystemInterfaceTest, DroppedClockMessagesArePartOfTheIntrospection)
+{
+  const auto node = std::make_shared<rclcpp::Node>("introspection_test_node");
+  INITIALIZE_ROS2_CONTROL_INTROSPECTION_REGISTRY(node, "~/introspection_data", hardware_interface::DEFAULT_REGISTRY_KEY);
+  auto hardware_info = create_hardware_info();
+  hardware_info.hardware_parameters["sim_speed_factor"] = "100";  // Fast enough to drop messages
+  ASSERT_EQ(initialize_interface(hardware_info), hardware_interface::CallbackReturn::SUCCESS);
+
+  const std::string name = interface_->get_name() + ".dropped_clock_messages";
+  EXPECT_TRUE(wait_until([&]() {
+    const auto message = pal_statistics::getRegistry(hardware_interface::DEFAULT_REGISTRY_KEY)->createMsg();
+    return std::any_of(message.statistics.begin(), message.statistics.end(),
+                       [&](const auto& statistic) { return statistic.name == name && statistic.value > 0.0; });
+  }));
+
+  interface_.reset();
+  CLEAR_ALL_ROS2_CONTROL_INTROSPECTION_REGISTRIES();
+}
+#endif
 
 // Plugin actuators own their control loop, so the declared ros2_control command interface is written straight to ctrl,
 // whatever interface is declared. Check all three, and that the actuator is accepted with each.

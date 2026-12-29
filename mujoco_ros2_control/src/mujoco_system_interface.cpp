@@ -514,6 +514,14 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   simulation_->set_reset_callback([this](bool fill_initial_state) { this->reset_simulation_state(fill_initial_state); });
 
 #if !ROS_DISTRO_HUMBLE
+  // REGISTER_ROS2_CONTROL_INTROSPECTION registers disabled variables. If the component is activated before the first
+  // introspection message, the request to enable them gets lost, so this one is registered as enabled.
+  const std::function<double()> dropped_clock_messages = [simulation = simulation_.get()]() {
+    return static_cast<double>(simulation->dropped_clock_messages());
+  };
+  REGISTER_ENTITY(hardware_interface::DEFAULT_REGISTRY_KEY, get_name() + ".dropped_clock_messages",
+                  dropped_clock_messages, &stats_registrations_, true);
+
   // Verify the update rate
   const mjtNum desired_timestep = 1.0 / static_cast<double>(get_hardware_info().rw_rate);
   const bool under_sampled = simulation_->model()->opt.timestep > desired_timestep;
