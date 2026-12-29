@@ -616,6 +616,25 @@ TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
   EXPECT_TRUE(wait_until([&]() { return sim_->step_count() > before + 100; })) << "The simulation is stuck";
 }
 
+TEST_F(MujocoSimulationTest, PausingEndsAWaitWithoutTimeout)
+{
+  ASSERT_TRUE(initialize_sim());
+  sim_->set_control_period(sim_->model()->opt.timestep, 0.0);
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([this]() { return sim_->step_count() > 10; }));
+  sim_->control_step_done(sim_->data()->time);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  ASSERT_TRUE(set_paused(true));
+  sim_->acquire_data_snapshot();
+  {
+    const std::unique_lock<std::recursive_mutex> lock(sim_->mutex());
+    sim_->data()->qpos[0] = 0.25;
+  }
+  EXPECT_TRUE(wait_until([this]() { return sim_->acquire_data_snapshot()->qpos[0] == 0.25; }, std::chrono::seconds(1)))
+      << "The physics loop is still waiting for the control loop";
+}
+
 // Loading a state can move the sim time back to where the last command still applies.
 TEST_F(MujocoSimulationTest, WaitingPhysicsNoticesThatTheSimTimeWentBack)
 {

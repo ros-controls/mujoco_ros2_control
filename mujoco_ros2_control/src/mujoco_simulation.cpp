@@ -70,8 +70,6 @@ const double kSyncMisalign = 0.1;        // maximum misalignment before re-sync 
 const double kSimRefreshFraction = 0.7;  // fraction of refresh available for simulation
 const int kErrorLength = 1024;           // load error string length
 
-// How long the physics waits for the control loop before it runs freely
-constexpr auto kControlTimeout = 100ms;
 // How often /clock is repeated during that wait, in case the control loop missed the tick it is sleeping on
 constexpr auto kClockRepeatPeriod = 1ms;
 
@@ -1522,13 +1520,14 @@ void MujocoSimulation::wait_for_control()
     const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
     return mj_data_->time;
   };
-  const auto give_up_time = mj::Simulate::Clock::now() + kControlTimeout;
-  while (!control_gate_.wait_until_open(read_sim_time(), kClockRepeatPeriod) && !sim_->exitrequest.load())
+  const auto give_up_time = mj::Simulate::Clock::now() + control_timeout_;
+  while ((sim_->run || pending_steps_.load() > 0) &&
+         !control_gate_.wait_until_open(read_sim_time(), kClockRepeatPeriod) && !sim_->exitrequest.load())
   {
-    if (mj::Simulate::Clock::now() >= give_up_time)
+    if (control_timeout_.count() > 0.0 && mj::Simulate::Clock::now() >= give_up_time)
     {
-      RCLCPP_WARN(get_logger(), "No command from the control loop for %ld ms, running the simulation without waiting.",
-                  static_cast<long>(kControlTimeout.count()));
+      RCLCPP_WARN(get_logger(), "No command from the control loop for %.3f s, running the simulation without waiting.",
+                  control_timeout_.count());
       control_gate_.release();
       return;
     }

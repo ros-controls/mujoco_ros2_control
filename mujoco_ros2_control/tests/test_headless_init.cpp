@@ -332,6 +332,21 @@ TEST_F(HeadlessInitTest, PidAcceptsNegativePeriod)
   EXPECT_NO_THROW(interface_->write(time, rclcpp::Duration(std::chrono::milliseconds(-1))));
 }
 
+TEST_F(HeadlessInitTest, ControlTimeoutCanBeDisabled)
+{
+  hardware_info_.rw_rate = 100;
+  hardware_info_.hardware_parameters["control_timeout"] = "0";
+  ASSERT_EQ(initialize_interface(), hardware_interface::CallbackReturn::SUCCESS);
+
+  const rclcpp::Duration period(std::chrono::milliseconds(10));
+  interface_->read(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
+  interface_->write(rclcpp::Time(0, 0, RCL_ROS_TIME), period);
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  const double before = sim_time();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // Twice the default timeout
+  EXPECT_EQ(sim_time(), before);
+}
+
 TEST_F(HeadlessInitTest, SyncWithControlCanBeDisabled)
 {
   hardware_info_.rw_rate = 100;

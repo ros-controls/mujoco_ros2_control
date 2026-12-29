@@ -395,10 +395,13 @@ public:
    * runs freely again until the next call.
    *
    * @param seconds Control period, or zero to never wait.
+   * @param timeout Wall time in seconds after which a silent control loop is no longer waited for, or zero to wait
+   *        without a limit. Must be set before the physics thread starts.
    */
-  void set_control_period(double seconds)
+  void set_control_period(double seconds, double timeout = 0.1)
   {
     control_gate_.set_control_period(seconds);
+    control_timeout_ = std::chrono::duration<double>(timeout);
   }
 
   /**
@@ -476,7 +479,8 @@ private:
   /**
    * @brief Waits until the control loop has staged the command that covers the next step.
    *
-   * Gives up and lets the simulation run freely if the control loop is silent for kControlTimeout.
+   * Gives up and lets the simulation run freely if the control loop is silent for control_timeout_. Also returns
+   * when the simulation is paused, so that a wait without a limit does not block the viewer and the services.
    * Must be called without the sim mutex, so that the control loop, the viewer and the services can progress.
    */
   void wait_for_control();
@@ -657,6 +661,9 @@ private:
 
   // Holds the physics back until the command for the next control period is staged
   ControlGate control_gate_;
+
+  // Wall time that the physics waits for the control loop before it runs freely, or zero to wait without a limit
+  std::chrono::duration<double> control_timeout_{ 0.1 };
 
   // Control inputs staged by apply_control_data, applied to mj_data_ before each step.
   std::vector<mjtNum> ctrl_staged_;

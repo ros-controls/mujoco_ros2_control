@@ -45,6 +45,10 @@ Specify it in your URDF and point to a valid MJCF on launch:
             command computed for it. Defaults to true. -->
        <param name="sync_with_control">true</param>
 
+       <!-- Optional: wall time in seconds that the physics waits for a command before the simulation runs freely.
+            0 waits without a limit. Only used with sync_with_control. Defaults to 0.1. -->
+       <param name="control_timeout">0.1</param>
+
        <!-- Optional: name of a body for the viewer camera to track on startup. When set, the
             camera starts in tracking mode instead of the default free camera. -->
        <param name="camera_tracked_body">base_link</param>
@@ -88,6 +92,9 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``sync_with_control``
      - bool
      - ``true``
+   * - ``control_timeout``
+     - double
+     - ``0.1`` (seconds of wall time, ``0`` for no limit)
    * - ``position_pid_type``
      - string
      - ``derivative_on_error``
@@ -169,8 +176,10 @@ it. The result is identical to a plain ``mj_step()``. Models with the RK4 integr
 changes the state in ``pre_step()``, compute the whole step after the command has arrived.
 
 As a consequence, a control loop that needs longer than its period slows the simulation down instead of missing cycles.
-If the control loop is silent for more than 100 ms (wall time), a warning is logged and the simulation runs freely until
-the next command. The simulation also runs freely until the first command arrives.
+If the control loop is silent for longer than ``control_timeout`` (wall time, 0.1 s by default), a warning is logged and
+the simulation runs freely until the next command. Increase it if the control loop can take longer than that, for example
+on a slow machine, or set it to ``0`` to always wait. The simulation then stands still if the control loop stops.
+The simulation also runs freely until the first command arrives.
 
 Set ``sync_with_control`` to ``false`` to let the simulation keep its speed regardless of the control loop.
 
