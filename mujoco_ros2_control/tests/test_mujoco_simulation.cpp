@@ -777,6 +777,25 @@ TEST_F(MujocoSimulationTest, ClockTopicHasAMaximumRate)
       << last_time << " instead of " << sim_->data()->time;
 }
 
+// The realtime publisher drops a message while it still sends the previous one. Drops are counted, and the last time
+// must still be sent.
+TEST_F(MujocoSimulationTest, DroppedClockMessagesAreCountedAndTheLastTimeIsSent)
+{
+  ASSERT_TRUE(initialize_sim("", 100.0));
+  std::atomic<double> last_time{ 0.0 };
+  auto subscription = node_->create_subscription<rosgraph_msgs::msg::Clock>(
+      "/clock", rclcpp::QoS(1000),
+      [&](const rosgraph_msgs::msg::Clock& message) { last_time = rclcpp::Time(message.clock).seconds(); });
+  EXPECT_EQ(sim_->dropped_clock_messages(), 0u);
+  // Without a control clock every step sends a message, which is faster than they can be published
+  sim_->start_physics_thread();
+  EXPECT_TRUE(wait_until([this]() { return sim_->dropped_clock_messages() > 0; }));
+  ASSERT_TRUE(set_paused(true));
+  ASSERT_TRUE(wait_for_pause());
+  EXPECT_TRUE(wait_until([&]() { return std::abs(last_time - sim_->data()->time) < TEST_TOLERANCE; }))
+      << last_time << " instead of " << sim_->data()->time;
+}
+
 TEST_F(MujocoSimulationTest, ShutdownUnblocksPendingStepSimulation)
 {
   // Ensures that shutdowns are clean even if there are pending steps in the physics simulation loop.

@@ -691,6 +691,8 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
   // Time publisher will be pushed from the physics_thread_
   RCLCPP_INFO(get_logger(), "Constructing clock publisher.");
   clock_publisher_ = node_->create_publisher<rosgraph_msgs::msg::Clock>("/clock", 1);
+  clock_realtime_publisher_ =
+      std::make_shared<realtime_tools::RealtimePublisher<rosgraph_msgs::msg::Clock>>(clock_publisher_);
 
   // Initialize services
   // For humble compatibility.
@@ -1894,11 +1896,24 @@ void MujocoSimulation::publish_clock()
     clock_message_pending_ = true;
     return;
   }
-  next_clock_message_ = std::max(now, next_clock_message_) + kClockMessagePeriod;
 
   rosgraph_msgs::msg::Clock sim_time_msg;
   sim_time_msg.clock = sim_time;
-  clock_publisher_->publish(sim_time_msg);
+// fixing for different naming convention on humble vs everything else
+#if ROS_DISTRO_HUMBLE
+  const bool published = clock_realtime_publisher_->tryPublish(sim_time_msg);
+#else
+  const bool published = clock_realtime_publisher_->try_publish(sim_time_msg);
+#endif
+  if (!published)
+  {
+    // The control loop may be waiting for exactly this time, so it must not depend on the dropped message
+    ++dropped_clock_messages_;
+    clock_message_pending_ = true;
+    update_control_clock(sim_time);
+    return;
+  }
+  next_clock_message_ = std::max(now, next_clock_message_) + kClockMessagePeriod;
   clock_message_pending_ = false;
   clock_message_time_ = sim_time.nanoseconds();
 }

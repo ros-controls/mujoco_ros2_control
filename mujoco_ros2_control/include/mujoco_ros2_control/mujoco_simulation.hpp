@@ -32,6 +32,7 @@
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
+#include <realtime_tools/realtime_publisher.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 
 #include "glfw_adapter.h"  // for mj::GlfwAdapter
@@ -437,6 +438,14 @@ public:
     return step_count_.load();
   }
 
+  /**
+   * @brief Returns the number of /clock messages that were not sent because the previous one was still being published.
+   */
+  uint64_t dropped_clock_messages() const
+  {
+    return dropped_clock_messages_.load();
+  }
+
 private:
   /**
    * @brief Helper function to compose hw interface and simulation provided Cartesian forces.
@@ -508,7 +517,7 @@ private:
    * @brief Moves the control loop and the other nodes to the current sim time.
    *
    * Sends a /clock message, or only updates the clock of the control loop if the last message was sent less than
-   * kClockMessagePeriod ago.
+   * kClockMessagePeriod ago or is still being published.
    */
   void publish_clock();
 
@@ -709,6 +718,8 @@ private:
 
   // Primary clock publisher for the world
   std::shared_ptr<rclcpp::Publisher<rosgraph_msgs::msg::Clock>> clock_publisher_;
+  realtime_tools::RealtimePublisher<rosgraph_msgs::msg::Clock>::SharedPtr clock_realtime_publisher_;
+  std::atomic<uint64_t> dropped_clock_messages_{ 0 };
   std::chrono::steady_clock::time_point next_clock_message_{};
   bool clock_message_pending_{ false };
   rcl_time_point_value_t clock_message_time_{ 0 };
