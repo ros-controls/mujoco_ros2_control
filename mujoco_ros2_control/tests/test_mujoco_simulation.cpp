@@ -137,9 +137,9 @@ TEST(PhysicsLoopSleep, WakesWhenTheNextStepIsDue)
   using mujoco_ros2_control::physics_loop_wake_time;
   using std::chrono::microseconds;
   const std::chrono::steady_clock::time_point now{ std::chrono::seconds(100) };
-  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(300)), now + microseconds(300));
-  // Capped so that pause, exit and speed changes are noticed quickly
-  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(5000)), now + microseconds(1000));
+  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(300), 0.002), now + microseconds(300));
+  // Capped so that pause, exit and speed changes are noticed quickly, also in slow motion
+  EXPECT_EQ(physics_loop_wake_time(now, now + microseconds(5000), 0.002), now + microseconds(2000));
 }
 
 TEST(ControlGate, StaysOpenUntilTheFirstCommand)

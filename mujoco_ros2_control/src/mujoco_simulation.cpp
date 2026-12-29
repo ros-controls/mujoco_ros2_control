@@ -1599,7 +1599,8 @@ void MujocoSimulation::physics_loop()
     }
     else if (sim_->run)
     {
-      std::this_thread::sleep_until(physics_loop_wake_time(mj::Simulate::Clock::now(), step_due));
+      std::this_thread::sleep_until(
+          physics_loop_wake_time(mj::Simulate::Clock::now(), step_due, mj_model_->opt.timestep));
     }
     else
     {

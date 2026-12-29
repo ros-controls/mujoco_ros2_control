@@ -84,12 +84,16 @@ inline std::chrono::microseconds physics_loop_sleep_duration(double timestep)
  *
  * @param now Current wall time.
  * @param step_due Wall time at which the next step is due.
- * @return @p step_due, but at most 1 ms after @p now so that pause, exit and speed changes are noticed quickly.
+ * @param timestep Physics timestep in seconds.
+ * @return @p step_due, but at most one @p timestep after @p now so that pause, exit and speed changes are noticed
+ * quickly in slow motion as well.
  */
 inline std::chrono::steady_clock::time_point physics_loop_wake_time(std::chrono::steady_clock::time_point now,
-                                                                    std::chrono::steady_clock::time_point step_due)
+                                                                    std::chrono::steady_clock::time_point step_due,
+                                                                    double timestep)
 {
-  return std::min(step_due, now + std::chrono::milliseconds(1));
+  return std::min(step_due, now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                      std::chrono::duration<double>(timestep)));
 }
 
 /**
