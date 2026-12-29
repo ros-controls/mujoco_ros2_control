@@ -616,6 +616,27 @@ TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
   EXPECT_TRUE(wait_until([&]() { return sim_->step_count() > before + 100; })) << "The simulation is stuck";
 }
 
+// Loading a state can move the sim time back to where the last command still applies.
+TEST_F(MujocoSimulationTest, WaitingPhysicsNoticesThatTheSimTimeWentBack)
+{
+  ASSERT_TRUE(initialize_sim());
+  sim_->set_control_period(sim_->model()->opt.timestep);
+  sim_->start_physics_thread();
+  ASSERT_TRUE(wait_until([this]() { return sim_->data()->time > 0.2; }));
+
+  mjData* earlier = nullptr;
+  sim_->copy_physics_data(earlier);
+  sim_->control_step_done(earlier->time);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  const uint64_t before = sim_->step_count();
+  earlier->time -= 0.1;
+  sim_->overwrite_physics_data(earlier);
+  mj_deleteData(earlier);
+  EXPECT_TRUE(wait_until([&]() { return sim_->step_count() > before; }, std::chrono::milliseconds(40),
+                         std::chrono::milliseconds(1)))
+      << "Still waiting at the previous sim time";
+}
+
 // The physics may compute the part of a step that does not depend on the command while it waits for the command. The
 // result must be the same as that of a plain mj_step(), whatever the integrator and the plugins do.
 class SynchronizedStepsTest : public MujocoSimulationTest, public ::testing::WithParamInterface<std::tuple<int, bool>>

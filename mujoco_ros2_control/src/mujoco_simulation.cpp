@@ -1515,10 +1515,15 @@ void MujocoSimulation::apply_staged_control_inputs()
   }
 }
 
-void MujocoSimulation::wait_for_control(double sim_time)
+void MujocoSimulation::wait_for_control()
 {
+  // The viewer or a service may change the time during the wait, so it is read again in every iteration
+  const auto read_sim_time = [this]() {
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    return mj_data_->time;
+  };
   const auto give_up_time = mj::Simulate::Clock::now() + kControlTimeout;
-  while (!control_gate_.wait_until_open(sim_time, kClockRepeatPeriod) && !sim_->exitrequest.load())
+  while (!control_gate_.wait_until_open(read_sim_time(), kClockRepeatPeriod) && !sim_->exitrequest.load())
   {
     if (mj::Simulate::Clock::now() >= give_up_time)
     {
@@ -1604,7 +1609,7 @@ void MujocoSimulation::physics_loop()
     if (sim_->run || pending_steps_.load() > 0)
     {
       start_next_step();
-      wait_for_control(prevSimTime);
+      wait_for_control();
     }
 
     {

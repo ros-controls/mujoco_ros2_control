@@ -470,12 +470,12 @@ private:
   void physics_loop();
 
   /**
-   * @brief Waits until the control loop has staged the command that covers the step from @p sim_time.
+   * @brief Waits until the control loop has staged the command that covers the next step.
    *
    * Gives up and lets the simulation run freely if the control loop is silent for kControlTimeout.
    * Must be called without the sim mutex, so that the control loop, the viewer and the services can progress.
    */
-  void wait_for_control(double sim_time);
+  void wait_for_control();
 
   /**
    * @brief Point the viewer camera at `camera_tracked_body_`, if one was requested.
