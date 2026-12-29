@@ -225,11 +225,11 @@ TEST_F(CameraPluginTest, InitAndPublish)
   std::atomic<bool> received_info{ false };
   std::atomic<bool> received_expected_frame_id{ false };
   auto image_sub = node_->create_subscription<sensor_msgs::msg::Image>(
-      "/camera_plugin/test_cam/color", 1, [&](sensor_msgs::msg::Image::SharedPtr) { received_image = true; });
+      "/camera_plugin/test_cam/color", 1, [&](sensor_msgs::msg::Image::ConstSharedPtr) { received_image = true; });
   auto depth_sub = node_->create_subscription<sensor_msgs::msg::Image>(
-      "/camera_plugin/test_cam/depth", 1, [&](sensor_msgs::msg::Image::SharedPtr) { received_depth = true; });
+      "/camera_plugin/test_cam/depth", 1, [&](sensor_msgs::msg::Image::ConstSharedPtr) { received_depth = true; });
   auto info_sub = node_->create_subscription<sensor_msgs::msg::CameraInfo>(
-      "/camera_plugin/test_cam/camera_info", 1, [&](sensor_msgs::msg::CameraInfo::SharedPtr msg) {
+      "/camera_plugin/test_cam/camera_info", 1, [&](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
         received_info = true;
         received_expected_frame_id = (msg->header.frame_id == "test_cam_frame");
       });
@@ -322,7 +322,7 @@ TEST_F(CameraPluginTest, PolledCameraPublishesOncePerTrigger)
 
   std::atomic<int> image_count{ 0 };
   auto image_sub = node_->create_subscription<sensor_msgs::msg::Image>(
-      "/camera_plugin/poll_cam/color", 10, [&](sensor_msgs::msg::Image::SharedPtr) { ++image_count; });
+      "/camera_plugin/poll_cam/color", 10, [&](sensor_msgs::msg::Image::ConstSharedPtr) { ++image_count; });
 
   // Wait for the rendering thread to come up
   wait_for_rendering(plugin);

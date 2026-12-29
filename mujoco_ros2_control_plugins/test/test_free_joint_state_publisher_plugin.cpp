@@ -162,13 +162,13 @@ protected:
 
   /// Subscribes to `topic` on plugin_node_ (matching the publisher's node) and spins until a
   /// message arrives or the timeout elapses. Returns nullptr on timeout.
-  FreeJointStateArray::SharedPtr waitForMessage(const std::string& topic,
-                                                mujoco_ros2_control_plugins::FreeJointStatePublisherPlugin& plugin)
+  FreeJointStateArray::ConstSharedPtr waitForMessage(const std::string& topic,
+                                                     mujoco_ros2_control_plugins::FreeJointStatePublisherPlugin& plugin)
   {
     std::atomic<bool> received{ false };
-    FreeJointStateArray::SharedPtr last_msg;
+    FreeJointStateArray::ConstSharedPtr last_msg;
     auto sub =
-        plugin_node_->create_subscription<FreeJointStateArray>(topic, 10, [&](FreeJointStateArray::SharedPtr msg) {
+        plugin_node_->create_subscription<FreeJointStateArray>(topic, 10, [&](FreeJointStateArray::ConstSharedPtr msg) {
           last_msg = msg;
           received = true;
         });
