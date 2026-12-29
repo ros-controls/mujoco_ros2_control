@@ -1578,7 +1578,7 @@ void MujocoSimulation::step()
 void MujocoSimulation::physics_loop()
 {
   // cpu-sim synchronization point
-  std::chrono::time_point<mj::Simulate::Clock> syncCPU;
+  std::chrono::time_point<mj::Simulate::Clock> sync_cpu;
   mjtNum syncSim = 0;
 
   // Wall time at which the next step is due
@@ -1658,13 +1658,13 @@ void MujocoSimulation::physics_loop()
           bool stepped = false;
 
           // record cpu time at start of iteration
-          const auto startCPU = mj::Simulate::Clock::now();
+          const auto start_cpu = mj::Simulate::Clock::now();
 
           // longest time to keep stepping before other threads get a chance to take the lock
           const Seconds refreshTime(kSimRefreshFraction / sim_->refresh_rate);
 
           // elapsed CPU and simulation time since last sync
-          const auto elapsedCPU = startCPU - syncCPU;
+          const auto elapsed_cpu = start_cpu - sync_cpu;
           auto elapsedSim = mj_data_->time - syncSim;
 
           // Ordinarily the speed factor for the simulation is pulled from the sim UI. However, this is
@@ -1675,16 +1675,16 @@ void MujocoSimulation::physics_loop()
 
           // misalignment condition: distance from target sim time is bigger
           // than syncmisalign
-          bool misaligned = std::abs(Seconds(elapsedCPU).count() / speedFactor - elapsedSim) > kSyncMisalign;
+          bool misaligned = std::abs(Seconds(elapsed_cpu).count() / speedFactor - elapsedSim) > kSyncMisalign;
 
           // out-of-sync (for any reason): reset sync times, step
           // The check made before taking the lock is not enough: the simulation may have been resumed or changed since.
           if (control_gate_.is_open(mj_data_->time) &&
-              (elapsedSim < 0 || elapsedCPU.count() < 0 || syncCPU.time_since_epoch().count() == 0 || misaligned ||
+              (elapsedSim < 0 || elapsed_cpu.count() < 0 || sync_cpu.time_since_epoch().count() == 0 || misaligned ||
                sim_->speed_changed))
           {
             // re-sync
-            syncCPU = startCPU;
+            sync_cpu = start_cpu;
             syncSim = mj_data_->time;
             sim_->speed_changed = false;
 
@@ -1715,15 +1715,15 @@ void MujocoSimulation::physics_loop()
             mjtNum prevSim = mj_data_->time;
 
             // step while sim lags behind cpu and within refreshTime.
-            auto currentCPU = mj::Simulate::Clock::now();
-            while (Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
-                   currentCPU - startCPU < refreshTime && control_gate_.is_open(mj_data_->time))
+            auto current_cpu = mj::Simulate::Clock::now();
+            while (Seconds((mj_data_->time - syncSim) * speedFactor) < current_cpu - sync_cpu &&
+                   current_cpu - start_cpu < refreshTime && control_gate_.is_open(mj_data_->time))
             {
               // measure slowdown before first step
               if (!measured && elapsedSim)
               {
                 sim_->measured_slowdown =
-                    static_cast<float>(std::chrono::duration<double>(elapsedCPU).count() / elapsedSim);
+                    static_cast<float>(std::chrono::duration<double>(elapsed_cpu).count() / elapsedSim);
                 measured = true;
               }
 // inject noise
@@ -1760,20 +1760,20 @@ void MujocoSimulation::physics_loop()
               }
 
               // Update current CPU time for next iteration
-              currentCPU = mj::Simulate::Clock::now();
+              current_cpu = mj::Simulate::Clock::now();
             }
           }
 
-          const auto endCPU = mj::Simulate::Clock::now();
-          if (endCPU - startCPU < refreshTime)
+          const auto end_cpu = mj::Simulate::Clock::now();
+          if (end_cpu - start_cpu < refreshTime)
           {
-            step_due = syncCPU + std::chrono::duration_cast<mj::Simulate::Clock::duration>(
-                                     Seconds((mj_data_->time - syncSim) * speedFactor));
+            step_due = sync_cpu + std::chrono::duration_cast<mj::Simulate::Clock::duration>(
+                                      Seconds((mj_data_->time - syncSim) * speedFactor));
           }
           else
           {
             // The batch ran out of time and is still behind: release the lock long enough for the other threads.
-            step_due = endCPU + physics_loop_sleep_duration(mj_model_->opt.timestep);
+            step_due = end_cpu + physics_loop_sleep_duration(mj_model_->opt.timestep);
           }
 
           // save current state to history buffer
