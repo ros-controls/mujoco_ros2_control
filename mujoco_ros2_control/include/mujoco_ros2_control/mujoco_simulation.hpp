@@ -392,28 +392,19 @@ public:
    * @brief Makes the physics loop wait for the control loop at the end of every control period.
    *
    * It takes effect with the first call to control_step_done(). If the control loop then goes silent, the simulation
-   * runs freely again until the next call.
+   * runs freely again until the next call. Must be called before the physics thread starts.
    *
-   * @param seconds Control period, or zero to never wait.
+   * @param period Control period in seconds, or zero to never wait.
    * @param timeout Wall time in seconds after which a silent control loop is no longer waited for, or zero to wait
-   *        without a limit. Must be set before the physics thread starts.
+   *        without a limit.
+   * @param clock Clock that the control loop sleeps on. While it uses simulation time, it is updated directly after the
+   *        steps that send no /clock message, which wakes the control loop without the round trip through the topic.
+   *        nullptr to rely on the /clock topic only.
    */
-  void set_control_period(double seconds, double timeout = 0.1)
+  void sync_with_control(double period, double timeout = 0.1, rclcpp::Clock::SharedPtr clock = nullptr)
   {
-    control_gate_.set_control_period(seconds);
+    control_gate_.set_control_period(period);
     control_timeout_ = std::chrono::duration<double>(timeout);
-  }
-
-  /**
-   * @brief Sets the clock that the control loop sleeps on, to update it directly after the steps that send no /clock message.
-   *
-   * This wakes the control loop without the round trip through the /clock topic. The clock is only updated while it
-   * uses simulation time.
-   *
-   * @param clock Clock of the controller manager, or nullptr to rely on the /clock topic only.
-   */
-  void set_control_clock(rclcpp::Clock::SharedPtr clock)
-  {
     control_clock_ = std::move(clock);
   }
 

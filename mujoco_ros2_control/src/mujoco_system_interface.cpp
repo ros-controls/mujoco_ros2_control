@@ -408,9 +408,8 @@ MujocoSystemInterface::on_init(const hardware_interface::HardwareComponentInterf
   if (hardware_interface::parse_bool(get_hardware_parameter_or("sync_with_control", "true")) &&
       get_hardware_info().rw_rate > 0)
   {
-    simulation_->set_control_period(1.0 / get_hardware_info().rw_rate,
-                                    std::stod(get_hardware_parameter_or("control_timeout", "0.1")));
-    simulation_->set_control_clock(get_clock());
+    simulation_->sync_with_control(1.0 / get_hardware_info().rw_rate,
+                                   std::stod(get_hardware_parameter_or("control_timeout", "0.1")), get_clock());
   }
 #endif
 

@@ -288,12 +288,13 @@ protected:
     return sim_->initialize(node_, kTestModelPath, "/mujoco_robot_description", speed_factor, true, camera_tracked_body);
   }
 
-  // Create a node that uses simulation time and let the simulation update its clock. The node has to be kept alive.
+  // Create a node that uses simulation time, let the simulation update its clock and wait for a command before every
+  // step. The node has to be kept alive.
   rclcpp::Node::SharedPtr attach_control_node()
   {
     auto control_node = std::make_shared<rclcpp::Node>(
         "control", rclcpp::NodeOptions().parameter_overrides({ rclcpp::Parameter("use_sim_time", true) }));
-    sim_->set_control_clock(control_node->get_clock());
+    sim_->sync_with_control(sim_->model()->opt.timestep, 0.1, control_node->get_clock());
     return control_node;
   }
 
@@ -539,7 +540,7 @@ TEST_F(MujocoSimulationTest, PhysicsAdvancesExactlyOneControlPeriodPerCommand)
 {
   ASSERT_TRUE(initialize_sim());
   const double control_period = 5 * sim_->model()->opt.timestep;
-  sim_->set_control_period(control_period);
+  sim_->sync_with_control(control_period);
   sim_->start_physics_thread();
 
   mujoco_ros2_control::MujocoSimulation::ControlState state;
@@ -568,7 +569,7 @@ TEST_F(MujocoSimulationTest, StepSimulationWaitsForTheControlLoop)
 {
   ASSERT_TRUE(initialize_sim());
   const double control_period = 2 * sim_->model()->opt.timestep;
-  sim_->set_control_period(control_period);
+  sim_->sync_with_control(control_period);
   ASSERT_TRUE(start_paused());
 
   const uint64_t before = sim_->step_count();
@@ -588,7 +589,7 @@ TEST_F(MujocoSimulationTest, ResumingDoesNotStepPastTheControlPeriod)
 {
   ASSERT_TRUE(initialize_sim());
   const double control_period = 5 * sim_->model()->opt.timestep;
-  sim_->set_control_period(control_period);
+  sim_->sync_with_control(control_period);
   ASSERT_TRUE(start_paused());
   ASSERT_TRUE(set_paused(true)) << "Creates the client before the simulation is held";
 
@@ -607,7 +608,7 @@ TEST_F(MujocoSimulationTest, ResumingDoesNotStepPastTheControlPeriod)
 TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
 {
   ASSERT_TRUE(initialize_sim());
-  sim_->set_control_period(sim_->model()->opt.timestep);
+  sim_->sync_with_control(sim_->model()->opt.timestep);
   sim_->start_physics_thread();
   ASSERT_TRUE(wait_until([this]() { return sim_->step_count() > 10; }));
 
@@ -619,7 +620,7 @@ TEST_F(MujocoSimulationTest, PhysicsRunsFreelyWhenTheControlLoopGoesSilent)
 TEST_F(MujocoSimulationTest, PausingEndsAWaitWithoutTimeout)
 {
   ASSERT_TRUE(initialize_sim());
-  sim_->set_control_period(sim_->model()->opt.timestep, 0.0);
+  sim_->sync_with_control(sim_->model()->opt.timestep, 0.0);
   sim_->start_physics_thread();
   ASSERT_TRUE(wait_until([this]() { return sim_->step_count() > 10; }));
   sim_->control_step_done(sim_->data()->time);
@@ -639,7 +640,7 @@ TEST_F(MujocoSimulationTest, PausingEndsAWaitWithoutTimeout)
 TEST_F(MujocoSimulationTest, WaitingPhysicsNoticesThatTheSimTimeWentBack)
 {
   ASSERT_TRUE(initialize_sim());
-  sim_->set_control_period(sim_->model()->opt.timestep);
+  sim_->sync_with_control(sim_->model()->opt.timestep);
   sim_->start_physics_thread();
   ASSERT_TRUE(wait_until([this]() { return sim_->data()->time > 0.2; }));
 
@@ -669,7 +670,7 @@ TEST_P(SynchronizedStepsTest, MatchPlainSteps)
   ASSERT_TRUE(initialize_sim());
   const_cast<mjModel*>(sim_->model())->opt.integrator = integrator;
   const double timestep = sim_->model()->opt.timestep;
-  sim_->set_control_period(timestep);
+  sim_->sync_with_control(timestep);
   if (plugin_moves_joint)
   {
     sim_->set_pre_step_callback(swing);
@@ -725,7 +726,6 @@ INSTANTIATE_TEST_SUITE_P(IntegratorsWithAndWithoutPlugin, SynchronizedStepsTest,
 TEST_F(MujocoSimulationTest, ControlClockNeverGoesBack)
 {
   ASSERT_TRUE(initialize_sim("", 20.0));
-  sim_->set_control_period(sim_->model()->opt.timestep);
   const auto control_node = attach_control_node();
   const auto clock = control_node->get_clock();
 
@@ -764,7 +764,6 @@ TEST_F(MujocoSimulationTest, ClockTopicHasAMaximumRate)
         last_time = rclcpp::Time(message.clock).seconds();
       });
   const auto start = std::chrono::steady_clock::now();
-  sim_->set_control_period(sim_->model()->opt.timestep);
   const auto control_node = attach_control_node();
   sim_->start_physics_thread();
   ASSERT_TRUE(wait_until([&]() { return sim_->step_count() > 0; }));
