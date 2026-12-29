@@ -113,6 +113,13 @@ TEST(SimTime, StepsAreExactlyOneTimestepApartInALongRun)
 TEST(SimTime, KeepsATimeBetweenTwoSteps)
 {
   EXPECT_EQ(mujoco_ros2_control::nearest_step_time(1.0007, 0.002), 1.0007);
+  // Close to a step, but much further away than any rounding error
+  EXPECT_EQ(mujoco_ros2_control::nearest_step_time(1.00001, 0.002), 1.00001);
+}
+
+TEST(SimTime, KeepsTheTimeWithoutATimestep)
+{
+  EXPECT_EQ(mujoco_ros2_control::nearest_step_time(1.5, 0.0), 1.5);
 }
 
 TEST(PhysicsLoopSleep, IsTwentyPercentOfTimestepCappedAtOneMillisecond)

@@ -27,6 +27,14 @@ namespace mujoco_ros2_control
 {
 
 /**
+ * @brief Largest difference in seconds between two sim times that are the same apart from rounding.
+ *
+ * The same time can be computed as a multiple of the timestep or as a sum of a time and a period, which round
+ * differently. The value is far above these rounding errors and far below any usable timestep.
+ */
+constexpr double kSimTimeTolerance = 1e-7;
+
+/**
  * @brief Keeps the physics from stepping past the control period covered by the latest command.
  *
  * A command computed from the state at sim time t covers the steps in [t, t + control period). The control loop opens the
@@ -97,11 +105,8 @@ public:
 private:
   bool check_if_open(double sim_time) const
   {
-    return sim_time < open_until_ - kTolerance;
+    return sim_time < open_until_ - kSimTimeTolerance;
   }
-
-  // Absorbs the rounding error that mjData::time accumulates, far below any usable timestep.
-  static constexpr double kTolerance = 1e-7;
 
   mutable std::mutex mutex_;
   mutable std::condition_variable opened_;

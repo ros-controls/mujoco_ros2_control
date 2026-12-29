@@ -105,7 +105,7 @@ inline std::chrono::steady_clock::time_point physics_loop_wake_time(std::chrono:
 inline double nearest_step_time(double sim_time, double timestep)
 {
   const double step_time = std::round(sim_time / timestep) * timestep;
-  return std::abs(step_time - sim_time) < 0.01 * timestep ? step_time : sim_time;
+  return std::abs(step_time - sim_time) < kSimTimeTolerance ? step_time : sim_time;
 }
 
 /**
