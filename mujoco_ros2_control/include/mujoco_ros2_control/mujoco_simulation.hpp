@@ -470,6 +470,9 @@ private:
   /**
    * @brief Waits until the control loop has staged the command that covers the next step.
    *
+   * If it has to wait, it first computes the half of the step that does not depend on the command, so that this work is
+   * done by the time the command arrives.
+   *
    * Gives up and lets the simulation run freely if the control loop is silent for control_timeout_. Also returns
    * when the simulation is paused, so that a wait without a limit does not block the viewer and the services.
    * Must be called without the sim mutex, so that the control loop, the viewer and the services can progress.
@@ -486,16 +489,9 @@ private:
   void apply_tracking_camera();
 
   /**
-   * @brief Computes the half of the next step that does not depend on the command, unless the command is already there.
-   *
-   * Called before waiting for the control loop, so that this work is done by the time the command arrives.
-   */
-  void start_next_step();
-
-  /**
    * @brief Steps the simulation once with the staged command. Assumes the sim mutex is held.
    *
-   * Finishes the step begun by start_next_step() if the state has not changed since. The result is the same as that of
+   * Finishes the step begun by wait_for_control() if the state has not changed since. The result is the same as that of
    * mj_step() in any case, except that the sim time does not accumulate rounding errors.
    */
   void step();
@@ -762,7 +758,7 @@ private:
   // Callback run immediately before every mj_step(), defaults to nothing.
   PreStepCallback pre_step_callback_{ [](mjData* /*data*/) {} };
 
-  // Step begun by start_next_step(), and the state from which it was computed
+  // Step begun by wait_for_control(), and the state from which it was computed
   bool step_started_{ false };
   std::vector<mjtNum> started_step_state_;
   std::vector<mjtNum> current_state_;

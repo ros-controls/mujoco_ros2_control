@@ -1515,6 +1515,18 @@ void MujocoSimulation::apply_staged_control_inputs()
 
 void MujocoSimulation::wait_for_control()
 {
+  {
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    // RK4 evaluates the forces several times per step, so its steps cannot be split
+    if (!control_gate_.is_open(mj_data_->time) && mj_model_->opt.integrator != mjINT_RK4)
+    {
+      mj_step1(mj_model_, mj_data_);
+      started_step_state_.resize(static_cast<size_t>(mj_stateSize(mj_model_, kStartedStepState)));
+      mj_getState(mj_model_, mj_data_, started_step_state_.data(), kStartedStepState);
+      step_started_ = true;
+    }
+  }
+
   // The viewer or a service may change the time during the wait, so it is read again in every iteration
   const auto read_sim_time = [this]() {
     const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
@@ -1534,20 +1546,6 @@ void MujocoSimulation::wait_for_control()
     const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
     publish_clock();
   }
-}
-
-void MujocoSimulation::start_next_step()
-{
-  const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
-  // RK4 evaluates the forces several times per step, so its steps cannot be split
-  if (control_gate_.is_open(mj_data_->time) || mj_model_->opt.integrator == mjINT_RK4)
-  {
-    return;
-  }
-  mj_step1(mj_model_, mj_data_);
-  started_step_state_.resize(static_cast<size_t>(mj_stateSize(mj_model_, kStartedStepState)));
-  mj_getState(mj_model_, mj_data_, started_step_state_.data(), kStartedStepState);
-  step_started_ = true;
 }
 
 void MujocoSimulation::step()
@@ -1608,7 +1606,6 @@ void MujocoSimulation::physics_loop()
 
     if (sim_->run || pending_steps_.load() > 0)
     {
-      start_next_step();
       wait_for_control();
     }
 
