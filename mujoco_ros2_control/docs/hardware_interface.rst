@@ -41,6 +41,14 @@ Specify it in your URDF and point to a valid MJCF on launch:
        <!-- Optional: run the simulator without a GUI window. Defaults to false. -->
        <param name="headless">false</param>
 
+       <!-- Optional: keep the physics in step with the control loop, so that every control period is simulated with the
+            command computed for it. Defaults to true. -->
+       <param name="sync_with_control">true</param>
+
+       <!-- Optional: wall time in seconds that the physics waits for a command before the simulation runs freely.
+            0 waits without a limit. Only used with sync_with_control. Defaults to 0.1. -->
+       <param name="control_timeout">0.1</param>
+
        <!-- Optional: name of a body for the viewer camera to track on startup. When set, the
             camera starts in tracking mode instead of the default free camera. -->
        <param name="camera_tracked_body">base_link</param>
@@ -81,6 +89,12 @@ A ROS parameter takes precedence over the URDF value, so the URDF does not need 
    * - ``headless``
      - bool
      - ``false``
+   * - ``sync_with_control``
+     - bool
+     - ``true``
+   * - ``control_timeout``
+     - double
+     - ``0.1`` (seconds of wall time, ``0`` for no limit)
    * - ``position_pid_type``
      - string
      - ``derivative_on_error``
@@ -145,6 +159,44 @@ It is the same executable and accepts the same parameters as the upstream node:
 
    The custom node can be removed after the next ``ros2_control`` upstream release, which will include
    the required changes.
+
+Synchronization with the control loop
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default the physics and the control loop run in lockstep. A command computed from the state at sim time ``t`` is applied
+to every physics step from ``t`` to the end of that control period, and the physics never runs ahead on an old command.
+
+The physics publishes ``/clock`` at most 1000 times per second (wall time) on average, unless the control node does not
+use simulation time. For the steps in between, it updates the clock of the controller manager directly, so the control
+loop also wakes up in time in a faster simulation. At the end of a control period the physics waits until ``write()``
+has staged the next command. This works with any control node that uses simulation time.
+
+While the control loop computes the command, the physics already computes the part of the next step that does not depend on
+it. The result is identical to a plain ``mj_step()``. Models with the RK4 integrator, and simulations with a plugin that
+changes the state in ``pre_step()``, compute the whole step after the command has arrived.
+
+As a consequence, a control loop that needs longer than its period slows the simulation down instead of missing cycles.
+If the control loop is silent for longer than ``control_timeout`` (wall time, 0.1 s by default), a warning is logged and
+the simulation runs freely until the next command. Increase it if the control loop can take longer than that, for example
+on a slow machine, or set it to ``0`` to always wait. The simulation then stands still if the control loop stops.
+The simulation also runs freely until the first command arrives.
+
+Set ``sync_with_control`` to ``false`` to let the simulation keep its speed regardless of the control loop.
+
+A ``/clock`` message is dropped if the previous one is still being published. The control loop does not miss that step in
+lockstep, because its clock is then updated directly. The total number of dropped messages is available as
+``<hardware component name>.dropped_clock_messages`` in the
+`introspection data of ros2_control <https://control.ros.org/master/doc/ros2_control/doc/introspection.html>`_, for example
+to plot it in PlotJuggler or to print it with:
+
+.. code-block:: bash
+
+   ros2 topic echo /controller_manager/introspection_data/full
+
+.. note::
+
+   Synchronization and the introspection data are not available on Humble. If the ``rw_rate`` of the hardware component is
+   set, it should divide the update rate of the controller manager.
 
 Joints
 ------
@@ -537,7 +589,8 @@ Topics
    Provides information on all internal MuJoCo joints, regardless of whether their interfaces are exposed via ``ros2_control``.
 
 ``/clock`` (``rosgraph_msgs/msg/Clock``)
-   Contains the internal physics clock tracked by each MuJoCo simulation step.
+   Contains the internal physics clock tracked by each MuJoCo simulation step. Its rate is limited while the physics and the
+   control loop run in lockstep, see `Synchronization with the control loop`_.
 
 Services
 --------

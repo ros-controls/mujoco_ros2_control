@@ -40,6 +40,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <std_msgs/msg/string.hpp>
@@ -68,6 +69,16 @@ using namespace std::chrono_literals;
 const double kSyncMisalign = 0.1;        // maximum misalignment before re-sync (simulation seconds)
 const double kSimRefreshFraction = 0.7;  // fraction of refresh available for simulation
 const int kErrorLength = 1024;           // load error string length
+
+// How often /clock is repeated during that wait, in case the control loop missed the tick it is sleeping on
+constexpr auto kClockRepeatPeriod = 1ms;
+
+// The parts of the state on which the result of mj_step1() depends
+constexpr int kStartedStepState = mjSTATE_FULLPHYSICS | mjSTATE_EQ_ACTIVE | mjSTATE_MOCAP_POS | mjSTATE_MOCAP_QUAT;
+
+// Minimum wall time between two /clock messages while the control loop does not depend on them. Sending one takes about
+// as long as a physics step, so a message per step would limit the speed of the simulation.
+constexpr auto kClockMessagePeriod = 1ms;
 
 using Seconds = std::chrono::duration<double>;
 
@@ -1504,12 +1515,74 @@ void MujocoSimulation::apply_staged_control_inputs()
   }
 }
 
+void MujocoSimulation::wait_for_control()
+{
+  {
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    // RK4 evaluates the forces several times per step, so its steps cannot be split
+    if (!control_gate_.is_open(mj_data_->time) && mj_model_->opt.integrator != mjINT_RK4)
+    {
+      mj_step1(mj_model_, mj_data_);
+      started_step_state_.resize(static_cast<size_t>(mj_stateSize(mj_model_, kStartedStepState)));
+      mj_getState(mj_model_, mj_data_, started_step_state_.data(), kStartedStepState);
+      step_started_ = true;
+    }
+  }
+
+  // The viewer or a service may change the time during the wait, so it is read again in every iteration
+  const auto read_sim_time = [this]() {
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    return mj_data_->time;
+  };
+  const auto give_up_time = mj::Simulate::Clock::now() + control_timeout_;
+  while ((sim_->run || pending_steps_.load() > 0) &&
+         !control_gate_.wait_until_open(read_sim_time(), kClockRepeatPeriod) && !sim_->exitrequest.load())
+  {
+    if (control_timeout_.count() > 0.0 && mj::Simulate::Clock::now() >= give_up_time)
+    {
+      RCLCPP_WARN(get_logger(), "No command from the control loop for %.3f s, running the simulation without waiting.",
+                  control_timeout_.count());
+      control_gate_.release();
+      return;
+    }
+    const std::unique_lock<std::recursive_mutex> lock(*sim_mutex_);
+    publish_clock();
+  }
+}
+
+void MujocoSimulation::step()
+{
+  apply_staged_control_inputs();
+  pre_step_callback_(mj_data_);
+
+  bool can_finish_step = std::exchange(step_started_, false);
+  if (can_finish_step)
+  {
+    // The viewer, a service or a plugin may have changed the state since
+    current_state_.resize(started_step_state_.size());
+    mj_getState(mj_model_, mj_data_, current_state_.data(), kStartedStepState);
+    can_finish_step = current_state_ == started_step_state_;
+  }
+  if (can_finish_step)
+  {
+    mj_step2(mj_model_, mj_data_);
+  }
+  else
+  {
+    mj_step(mj_model_, mj_data_);
+  }
+  mj_data_->time = nearest_step_time(mj_data_->time, mj_model_->opt.timestep);
+}
+
 // simulate in background thread (while rendering in main thread)
 void MujocoSimulation::physics_loop()
 {
   // cpu-sim synchronization point
-  std::chrono::time_point<mj::Simulate::Clock> syncCPU;
+  std::chrono::time_point<mj::Simulate::Clock> sync_cpu;
   mjtNum syncSim = 0;
+
+  // Wall time at which the next step is due
+  auto step_due = mj::Simulate::Clock::now();
 
   // Track previous simulation time to detect UI-triggered resets
   mjtNum prevSimTime = 0;
@@ -1517,15 +1590,25 @@ void MujocoSimulation::physics_loop()
   // run until asked to exit
   while (!sim_->exitrequest.load())
   {
-    // sleep for 20% of the timestep (max 1 ms) or yield, to let main thread run
+    // sleep until the next step is due, or yield, to let main thread run
     //  yield results in busy wait - which has better timing but kills battery life
     if (sim_->run && sim_->busywait)
     {
       std::this_thread::yield();
     }
+    else if (sim_->run)
+    {
+      std::this_thread::sleep_until(
+          physics_loop_wake_time(mj::Simulate::Clock::now(), step_due, mj_model_->opt.timestep));
+    }
     else
     {
       std::this_thread::sleep_for(physics_loop_sleep_duration(mj_model_->opt.timestep));
+    }
+
+    if (sim_->run || pending_steps_.load() > 0)
+    {
+      wait_for_control();
     }
 
     {
@@ -1574,10 +1657,13 @@ void MujocoSimulation::physics_loop()
           bool stepped = false;
 
           // record cpu time at start of iteration
-          const auto startCPU = mj::Simulate::Clock::now();
+          const auto start_cpu = mj::Simulate::Clock::now();
+
+          // longest time to keep stepping before other threads get a chance to take the lock
+          const Seconds refreshTime(kSimRefreshFraction / sim_->refresh_rate);
 
           // elapsed CPU and simulation time since last sync
-          const auto elapsedCPU = startCPU - syncCPU;
+          const auto elapsed_cpu = start_cpu - sync_cpu;
           auto elapsedSim = mj_data_->time - syncSim;
 
           // Ordinarily the speed factor for the simulation is pulled from the sim UI. However, this is
@@ -1588,21 +1674,20 @@ void MujocoSimulation::physics_loop()
 
           // misalignment condition: distance from target sim time is bigger
           // than syncmisalign
-          bool misaligned = std::abs(Seconds(elapsedCPU).count() / speedFactor - elapsedSim) > kSyncMisalign;
+          bool misaligned = std::abs(Seconds(elapsed_cpu).count() / speedFactor - elapsedSim) > kSyncMisalign;
 
           // out-of-sync (for any reason): reset sync times, step
-          if (elapsedSim < 0 || elapsedCPU.count() < 0 || syncCPU.time_since_epoch().count() == 0 || misaligned ||
-              sim_->speed_changed)
+          // The check made before taking the lock is not enough: the simulation may have been resumed or changed since.
+          if (control_gate_.is_open(mj_data_->time) &&
+              (elapsedSim < 0 || elapsed_cpu.count() < 0 || sync_cpu.time_since_epoch().count() == 0 || misaligned ||
+               sim_->speed_changed))
           {
             // re-sync
-            syncCPU = startCPU;
+            sync_cpu = start_cpu;
             syncSim = mj_data_->time;
             sim_->speed_changed = false;
 
-            apply_staged_control_inputs();
-            pre_step_callback_(mj_data_);
-            // run single step, let next iteration deal with timing
-            mj_step(mj_model_, mj_data_);
+            step();
 
             // Publish the per-step control state before the clock tick,
             // so consumers woken by this tick read state synchronous with that sim time.
@@ -1628,18 +1713,16 @@ void MujocoSimulation::physics_loop()
             bool measured = false;
             mjtNum prevSim = mj_data_->time;
 
-            double refreshTime = kSimRefreshFraction / sim_->refresh_rate;
-
             // step while sim lags behind cpu and within refreshTime.
-            auto currentCPU = mj::Simulate::Clock::now();
-            while (Seconds((mj_data_->time - syncSim) * speedFactor) < currentCPU - syncCPU &&
-                   currentCPU - startCPU < Seconds(refreshTime))
+            auto current_cpu = mj::Simulate::Clock::now();
+            while (Seconds((mj_data_->time - syncSim) * speedFactor) < current_cpu - sync_cpu &&
+                   current_cpu - start_cpu < refreshTime && control_gate_.is_open(mj_data_->time))
             {
               // measure slowdown before first step
               if (!measured && elapsedSim)
               {
                 sim_->measured_slowdown =
-                    static_cast<float>(std::chrono::duration<double>(elapsedCPU).count() / elapsedSim);
+                    static_cast<float>(std::chrono::duration<double>(elapsed_cpu).count() / elapsedSim);
                 measured = true;
               }
 // inject noise
@@ -1651,10 +1734,7 @@ void MujocoSimulation::physics_loop()
 #else
               sim_->InjectNoise(-1);
 #endif
-              apply_staged_control_inputs();
-              pre_step_callback_(mj_data_);
-              // call mj_step
-              mj_step(mj_model_, mj_data_);
+              step();
 
               // Publish the per-step control state before the clock tick (see above)
               publish_control_state();
@@ -1679,8 +1759,20 @@ void MujocoSimulation::physics_loop()
               }
 
               // Update current CPU time for next iteration
-              currentCPU = mj::Simulate::Clock::now();
+              current_cpu = mj::Simulate::Clock::now();
             }
+          }
+
+          const auto end_cpu = mj::Simulate::Clock::now();
+          if (end_cpu - start_cpu < refreshTime)
+          {
+            step_due = sync_cpu + std::chrono::duration_cast<mj::Simulate::Clock::duration>(
+                                      Seconds((mj_data_->time - syncSim) * speedFactor));
+          }
+          else
+          {
+            // The batch ran out of time and is still behind: release the lock long enough for the other threads.
+            step_due = end_cpu + physics_loop_sleep_duration(mj_model_->opt.timestep);
           }
 
           // save current state to history buffer
@@ -1705,13 +1797,11 @@ void MujocoSimulation::physics_loop()
           // viewer's display of ctrl) reflects the latest commands.
           apply_staged_control_inputs();
 
-          // Execute one pending step per physics loop iteration so the clock publisher
-          // (try_publish) has time to flush between steps, matching play mode behavior.
-          if (pending_steps_.load() > 0)
+          // Execute one pending step per physics loop iteration, so that the lock is released between steps.
+          if (pending_steps_.load() > 0 && control_gate_.is_open(mj_data_->time))
           {
             step_aborted_.store(false);
-            pre_step_callback_(mj_data_);
-            mj_step(mj_model_, mj_data_);
+            step();
             publish_control_state();
             publish_clock();
 
@@ -1744,6 +1834,12 @@ void MujocoSimulation::physics_loop()
             update_sim_display();
           }
 
+          // The last step may have been too early for its message
+          if (clock_message_pending_)
+          {
+            publish_clock();
+          }
+
           // Keep the snapshots in sync while paused so reads reflect steps and UI edits
           if (snapshot_refresh_requested_.exchange(false, std::memory_order_acq_rel))
           {
@@ -1762,21 +1858,64 @@ void MujocoSimulation::physics_loop()
   }
 }
 
+bool MujocoSimulation::update_control_clock(const rclcpp::Time& time)
+{
+  if (!control_clock_ || !control_clock_->ros_time_is_active())
+  {
+    return false;
+  }
+
+  // A message that is still on its way would set the clock back when it arrives
+  const auto give_up_time = std::chrono::steady_clock::now() + kClockMessagePeriod;
+  while (control_clock_->now().nanoseconds() < clock_message_time_)
+  {
+    if (std::chrono::steady_clock::now() >= give_up_time)
+    {
+      return false;
+    }
+    std::this_thread::yield();
+  }
+
+  const std::lock_guard<std::mutex> lock(control_clock_->get_clock_mutex());
+  if (rcl_set_ros_time_override(control_clock_->get_clock_handle(), time.nanoseconds()) != RCL_RET_OK)
+  {
+    rcl_reset_error();
+    return false;
+  }
+  return true;
+}
+
 void MujocoSimulation::publish_clock()
 {
-  auto sim_time = mj_data_->time;
-  int32_t sim_time_sec = static_cast<int32_t>(std::floor(sim_time));
-  uint32_t sim_time_nanosec = static_cast<uint32_t>((sim_time - sim_time_sec) * 1e9);
-  rclcpp::Time sim_time_ros(sim_time_sec, sim_time_nanosec, RCL_ROS_TIME);
+  const rclcpp::Time sim_time = sim_time_to_ros(mj_data_->time);
+
+  // Limit the rate on average, so that a step that comes slightly early at normal speed keeps its message
+  const auto now = std::chrono::steady_clock::now();
+  if (now + kClockMessagePeriod < next_clock_message_ && update_control_clock(sim_time))
+  {
+    clock_message_pending_ = true;
+    return;
+  }
 
   rosgraph_msgs::msg::Clock sim_time_msg;
-  sim_time_msg.clock = sim_time_ros;
+  sim_time_msg.clock = sim_time;
 // fixing for different naming convention on humble vs everything else
 #if ROS_DISTRO_HUMBLE
-  clock_realtime_publisher_->tryPublish(sim_time_msg);
+  const bool published = clock_realtime_publisher_->tryPublish(sim_time_msg);
 #else
-  clock_realtime_publisher_->try_publish(sim_time_msg);
+  const bool published = clock_realtime_publisher_->try_publish(sim_time_msg);
 #endif
+  if (!published)
+  {
+    // The control loop may be waiting for exactly this time, so it must not depend on the dropped message
+    ++dropped_clock_messages_;
+    clock_message_pending_ = true;
+    update_control_clock(sim_time);
+    return;
+  }
+  next_clock_message_ = std::max(now, next_clock_message_) + kClockMessagePeriod;
+  clock_message_pending_ = false;
+  clock_message_time_ = sim_time.nanoseconds();
 }
 
 void MujocoSimulation::update_sim_display()

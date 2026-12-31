@@ -51,6 +51,8 @@
 #include <mujoco_ros2_control_plugins/mujoco_ros2_control_plugins_base.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 
+#include "mujoco_ros2_control/control_gate.hpp"
+
 namespace mujoco_ros2_control
 {
 
@@ -74,6 +76,52 @@ inline std::chrono::microseconds physics_loop_sleep_duration(double timestep)
 {
   return std::min(std::chrono::microseconds(1000),
                   std::chrono::microseconds(static_cast<int64_t>(std::llround(timestep * kIdleSleepFraction * 1e6))));
+}
+
+/**
+ * @brief Wall time at which the physics loop should wake up for its next step.
+ *
+ * Sleeping until the step is due, instead of polling, lets the core rest without adding latency to the step.
+ *
+ * @param now Current wall time.
+ * @param step_due Wall time at which the next step is due.
+ * @param timestep Physics timestep in seconds.
+ * @return @p step_due, but at most one @p timestep after @p now so that pause, exit and speed changes are noticed
+ * quickly in slow motion as well.
+ */
+inline std::chrono::steady_clock::time_point physics_loop_wake_time(std::chrono::steady_clock::time_point now,
+                                                                    std::chrono::steady_clock::time_point step_due,
+                                                                    double timestep)
+{
+  return std::min(step_due, now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                      std::chrono::duration<double>(timestep)));
+}
+
+/**
+ * @brief Removes the rounding error from the sim time after a step.
+ *
+ * MuJoCo adds the timestep to mjData::time in every step, so the error of the sum grows. A control period would then
+ * now and then appear one nanosecond too short, and a control loop that sleeps for a full period would miss it.
+ *
+ * @param sim_time Simulation time (mjData::time) in seconds.
+ * @param timestep Physics timestep in seconds.
+ * @return The nearest multiple of @p timestep, or @p sim_time if it lies between two steps, e.g. after loading a state.
+ */
+inline double nearest_step_time(double sim_time, double timestep)
+{
+  const double step_time = std::round(sim_time / timestep) * timestep;
+  return std::abs(step_time - sim_time) < kSimTimeTolerance ? step_time : sim_time;
+}
+
+/**
+ * @brief Converts simulation time to a ROS time, rounded to the nearest nanosecond.
+ *
+ * @param sim_time Simulation time (mjData::time) in seconds.
+ * @return The equivalent time on the ROS clock.
+ */
+inline rclcpp::Time sim_time_to_ros(double sim_time)
+{
+  return rclcpp::Time(static_cast<int64_t>(std::llround(sim_time * 1e9)), RCL_ROS_TIME);
 }
 
 /**
@@ -342,6 +390,36 @@ public:
   void apply_control_data(mjData* control_data);
 
   /**
+   * @brief Makes the physics loop wait for the control loop at the end of every control period.
+   *
+   * It takes effect with the first call to control_step_done(). If the control loop then goes silent, the simulation
+   * runs freely again until the next call. Must be called before the physics thread starts.
+   *
+   * @param period Control period in seconds, or zero to never wait.
+   * @param timeout Wall time in seconds after which a silent control loop is no longer waited for, or zero to wait
+   *        without a limit.
+   * @param clock Clock that the control loop sleeps on. While it uses simulation time, it is updated directly after the
+   *        steps that send no /clock message, which wakes the control loop without the round trip through the topic.
+   *        nullptr to rely on the /clock topic only.
+   */
+  void sync_with_control(double period, double timeout = 0.1, rclcpp::Clock::SharedPtr clock = nullptr)
+  {
+    control_gate_.set_control_period(period);
+    control_timeout_ = std::chrono::duration<double>(timeout);
+    control_clock_ = std::move(clock);
+  }
+
+  /**
+   * @brief Lets the physics advance one control period past @p state_time.
+   *
+   * @param state_time ControlState::time of the state from which the staged command was computed.
+   */
+  void control_step_done(double state_time)
+  {
+    control_gate_.open_from(state_time);
+  }
+
+  /**
    * @brief Accessor for the mutex which locks access to the data and model.
    */
   std::recursive_mutex& mutex() const
@@ -358,6 +436,14 @@ public:
   uint64_t step_count() const
   {
     return step_count_.load();
+  }
+
+  /**
+   * @brief Returns the number of /clock messages that were not sent because the previous one was still being published.
+   */
+  uint64_t dropped_clock_messages() const
+  {
+    return dropped_clock_messages_.load();
   }
 
 private:
@@ -391,6 +477,18 @@ private:
   void physics_loop();
 
   /**
+   * @brief Waits until the control loop has staged the command that covers the next step.
+   *
+   * If it has to wait, it first computes the half of the step that does not depend on the command, so that this work is
+   * done by the time the command arrives.
+   *
+   * Gives up and lets the simulation run freely if the control loop is silent for control_timeout_. Also returns
+   * when the simulation is paused, so that a wait without a limit does not block the viewer and the services.
+   * Must be called without the sim mutex, so that the control loop, the viewer and the services can progress.
+   */
+  void wait_for_control();
+
+  /**
    * @brief Point the viewer camera at `camera_tracked_body_`, if one was requested.
    *
    * Must run after the model has been handed to the Simulate app: `LoadOnRenderThread` calls
@@ -400,7 +498,26 @@ private:
   void apply_tracking_camera();
 
   /**
-   * @brief Publish the current sim time to /clock.
+   * @brief Steps the simulation once with the staged command. Assumes the sim mutex is held.
+   *
+   * Finishes the step begun by wait_for_control() if the state has not changed since. The result is the same as that of
+   * mj_step() in any case, except that the sim time does not accumulate rounding errors.
+   */
+  void step();
+
+  /**
+   * @brief Sets the clock of the control loop to @p time, once it has received the last /clock message.
+   *
+   * @return false if the clock has to be updated by a /clock message instead, because it does not use simulation time
+   * or because the last message has not arrived in time.
+   */
+  bool update_control_clock(const rclcpp::Time& time);
+
+  /**
+   * @brief Moves the control loop and the other nodes to the current sim time.
+   *
+   * Sends a /clock message, or only updates the clock of the control loop if the last message was sent less than
+   * kClockMessagePeriod ago or is still being published.
    */
   void publish_clock();
 
@@ -535,6 +652,15 @@ private:
   mjData* snapshot_read_{ nullptr };
   bool snapshot_ready_{ false };
 
+  // Clock of the control loop, updated together with /clock
+  rclcpp::Clock::SharedPtr control_clock_;
+
+  // Holds the physics back until the command for the next control period is staged
+  ControlGate control_gate_;
+
+  // Wall time that the physics waits for the control loop before it runs freely, or zero to wait without a limit
+  std::chrono::duration<double> control_timeout_{ 0.1 };
+
   // Control inputs staged by apply_control_data, applied to mj_data_ before each step.
   std::vector<mjtNum> ctrl_staged_;
   std::vector<mjtNum> qfrc_applied_staged_;
@@ -593,6 +719,10 @@ private:
   // Primary clock publisher for the world
   std::shared_ptr<rclcpp::Publisher<rosgraph_msgs::msg::Clock>> clock_publisher_;
   realtime_tools::RealtimePublisher<rosgraph_msgs::msg::Clock>::SharedPtr clock_realtime_publisher_;
+  std::atomic<uint64_t> dropped_clock_messages_{ 0 };
+  std::chrono::steady_clock::time_point next_clock_message_{};
+  bool clock_message_pending_{ false };
+  rcl_time_point_value_t clock_message_time_{ 0 };
 
   // Mutex used inside simulate.h for protecting model/data, we keep a reference
   // here to protect access to shared data.
@@ -638,6 +768,11 @@ private:
 
   // Callback run immediately before every mj_step(), defaults to nothing.
   PreStepCallback pre_step_callback_{ [](mjData* /*data*/) {} };
+
+  // Step begun by wait_for_control(), and the state from which it was computed
+  bool step_started_{ false };
+  std::vector<mjtNum> started_step_state_;
+  std::vector<mjtNum> current_state_;
 };
 
 }  // namespace mujoco_ros2_control
