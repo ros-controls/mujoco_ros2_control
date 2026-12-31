@@ -116,6 +116,10 @@ if(BUILD_TESTING)
       TIMEOUT 75
     )
   endif()
+
+  add_ros_isolated_launch_test(test/tendon_differential_transmission_launch_test.py
+    TIMEOUT 75
+  )
 endif()
 
 ament_package()
