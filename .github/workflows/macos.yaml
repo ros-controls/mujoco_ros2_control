@@ -1,0 +1,68 @@
+name: build_macos
+
+# Builds the packages and their tests on Apple Silicon. It does not run the tests.
+on:
+  push:
+    tags:
+      - '*'
+    branches:
+      - main
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    branches:
+      - '*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Install ROS 2 Lyrical from RoboStack
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: ros
+          cache-environment: true
+          condarc: |
+            channels:
+              - robostack-lyrical
+              - conda-forge
+            channel_priority: strict
+          create-args: >-
+            cmake compilers ninja pkg-config colcon-common-extensions eigen fmt glfw numpy tinyxml2 urdfdom
+            ros-lyrical-ros-base
+            ros-lyrical-ament-cmake-gtest
+            ros-lyrical-ament-cmake-pytest
+            ros-lyrical-ament-lint-auto
+            ros-lyrical-ament-lint-common
+            ros-lyrical-backward-ros
+            ros-lyrical-control-toolbox
+            ros-lyrical-controller-manager
+            ros-lyrical-controller-manager-msgs
+            ros-lyrical-forward-command-controller
+            ros-lyrical-hardware-interface
+            ros-lyrical-joint-state-broadcaster
+            ros-lyrical-launch-testing-ament-cmake
+            ros-lyrical-launch-testing-ros
+            ros-lyrical-mujoco-vendor
+            ros-lyrical-pose-broadcaster
+            ros-lyrical-realtime-tools
+            ros-lyrical-ros2-control-cmake
+            ros-lyrical-tinyxml2-vendor
+            ros-lyrical-transmission-interface
+            ros-lyrical-xacro
+      - name: Build
+        run: colcon build --event-handlers console_cohesion+ --cmake-args -G Ninja -DBUILD_TESTING=ON
