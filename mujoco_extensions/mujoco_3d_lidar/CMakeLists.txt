@@ -6,6 +6,10 @@ find_package(ament_cmake QUIET)
 find_package(ros2_control_cmake QUIET)
 if(ros2_control_cmake_FOUND)
   set_compiler_options()
+  if(APPLE)
+    # size_t is unsigned long here too, but clang also flags the int conversions GCC lets pass.
+    add_compile_options(-Wno-error=sign-conversion)
+  endif()
   export_windows_symbols()
 endif()
 find_package(mujoco_vendor REQUIRED)
@@ -30,7 +34,7 @@ if(mujoco_SIMULATE)
   cmake_path(SET mujoco_BIN_PATH NORMALIZE ${mujoco_SIMULATE}/..)
   install(CODE "
     execute_process(
-      COMMAND cp -f \"\${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}/mujoco_plugin/libmujoco_3d_lidar.so\"
+      COMMAND cp -f \"\${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}/mujoco_plugin/libmujoco_3d_lidar${CMAKE_SHARED_LIBRARY_SUFFIX}\"
                     \"${mujoco_BIN_PATH}/mujoco_plugin/\"
       RESULT_VARIABLE _err)
     if(_err)

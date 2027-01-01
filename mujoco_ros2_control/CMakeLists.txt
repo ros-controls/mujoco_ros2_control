@@ -5,6 +5,10 @@ project(mujoco_ros2_control)
 find_package(ros2_control_cmake REQUIRED)
 # Must run before any add_library/add_executable: add_compile_options only affects targets created afterwards.
 set_compiler_options()
+if(APPLE)
+  # size_t is unsigned long here too, but clang also flags the int conversions GCC lets pass.
+  add_compile_options(-Wno-error=sign-conversion)
+endif()
 export_windows_symbols()
 
 # find dependencies
@@ -63,6 +67,9 @@ add_library(mujoco_ros2_control SHARED
     src/mujoco_simulation.cpp
     src/mujoco_system_interface.cpp
 )
+if(APPLE)
+  target_sources(mujoco_ros2_control PRIVATE src/ui_main_thread.cpp)
+endif()
 # Ensure MuJoCo library can be found at runtime regardless of how it was installed above.
 # mujoco_vendor installs libmujoco.so under opt/mujoco_vendor/lib/ relative to the
 # install prefix, so that directory must be in the RPATH alongside the standard lib/.
@@ -74,11 +81,13 @@ set_target_properties(mujoco_ros2_control PROPERTIES
 # Force tinyxml2 to appear first in the DT_NEEDED entries by using LINK_OPTIONS.
 # TODO: Remove this after the following is resolved and the next ROS sync
 # https://github.com/pal-robotics/mujoco_vendor/issues/2
-target_link_options(mujoco_ros2_control PUBLIC
-  "LINKER:--push-state,--no-as-needed"
-  "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-  "LINKER:--pop-state"
-)
+if(NOT APPLE)
+  target_link_options(mujoco_ros2_control PUBLIC
+    "LINKER:--push-state,--no-as-needed"
+    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+    "LINKER:--pop-state"
+  )
+endif()
 target_link_libraries(mujoco_ros2_control
 PUBLIC
   ament_index_cpp::ament_index_cpp
@@ -141,6 +150,10 @@ add_executable(ros2_control_node src/mujoco_ros2_control_node.cpp)
 target_link_libraries(ros2_control_node PUBLIC
   controller_manager::controller_manager
 )
+if(APPLE)
+  target_link_libraries(ros2_control_node PRIVATE mujoco_ros2_control)
+  set_target_properties(ros2_control_node PROPERTIES INSTALL_RPATH "@loader_path/..")
+endif()
 install(
   TARGETS ros2_control_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}

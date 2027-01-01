@@ -25,6 +25,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -587,6 +588,10 @@ private:
   // Threads for rendering physics and the UI simulation
   std::thread physics_thread_;
   std::thread ui_thread_;
+#ifdef __APPLE__
+  std::future<void> ui_done_;  // the viewer runs on the main thread instead of ui_thread_
+  rclcpp::OnShutdownCallbackHandle ui_shutdown_callback_;
+#endif
   // Distinguishes a programmatic RenderLoop wakeup from the user closing its window.
   std::atomic<bool> explicit_shutdown_requested_{ false };
 
