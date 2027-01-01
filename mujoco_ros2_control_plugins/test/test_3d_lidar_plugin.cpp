@@ -31,6 +31,12 @@
 
 #include "mujoco_3d_lidar_plugin.hpp"
 
+#ifdef __APPLE__
+#define LIDAR_LIBRARY "libmujoco_3d_lidar.dylib"
+#else
+#define LIDAR_LIBRARY "libmujoco_3d_lidar.so"
+#endif
+
 class Mujoco3dLidarPluginTest : public ::testing::Test
 {
 protected:
@@ -59,14 +65,14 @@ protected:
     if (resource.resourcePath.has_value())
     {
       const std::string plugin_dir = (resource.resourcePath.value() / resource.contents).string();
-      mj_loadPluginLibrary((plugin_dir + "/libmujoco_3d_lidar.so").c_str());
+      mj_loadPluginLibrary((plugin_dir + std::string("/") + LIDAR_LIBRARY).c_str());
     }
 #else
     std::string content, prefix;
     if (ament_index_cpp::get_resource("mujoco_plugins", "mujoco_3d_lidar", content, &prefix))
     {
       const std::string plugin_dir = prefix + "/" + content;
-      mj_loadPluginLibrary((plugin_dir + "/libmujoco_3d_lidar.so").c_str());
+      mj_loadPluginLibrary((plugin_dir + std::string("/") + LIDAR_LIBRARY).c_str());
     }
 #endif
 

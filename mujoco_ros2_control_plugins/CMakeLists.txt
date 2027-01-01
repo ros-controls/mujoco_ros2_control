@@ -3,6 +3,10 @@ project(mujoco_ros2_control_plugins)
 
 find_package(ros2_control_cmake REQUIRED)
 set_compiler_options()
+if(APPLE)
+  # size_t is unsigned long here too, but clang also flags the int conversions GCC lets pass.
+  add_compile_options(-Wno-error=sign-conversion)
+endif()
 export_windows_symbols()
 
 # find dependencies
@@ -18,7 +22,13 @@ find_package(std_srvs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(mujoco_ros2_control_msgs REQUIRED)
 find_package(glfw3 REQUIRED)
-find_package(OpenGL REQUIRED COMPONENTS EGL)
+if(APPLE)
+  find_package(OpenGL REQUIRED)
+  set(GL_LIBS OpenGL::GL)
+else()
+  find_package(OpenGL REQUIRED COMPONENTS EGL)
+  set(GL_LIBS OpenGL::EGL OpenGL::OpenGL)
+endif()
 
 # Attempt to link MuJoCo via the vendor package, if available
 find_package(mujoco_vendor QUIET)
@@ -67,9 +77,13 @@ target_link_libraries(mujoco_ros2_control_plugins_impl PUBLIC
   ${visualization_msgs_TARGETS}
   ${mujoco_ros2_control_msgs_TARGETS}
   glfw
-  OpenGL::EGL
-  OpenGL::OpenGL
+  ${GL_LIBS}
 )
+if(APPLE)
+  target_include_directories(mujoco_ros2_control_plugins_impl PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/apple_stub>
+  )
+endif()
 target_compile_definitions(mujoco_ros2_control_plugins_impl PRIVATE
   REALTIME_TOOLS_VERSION_MAJOR=${realtime_tools_VERSION_MAJOR}
 )
@@ -112,11 +126,13 @@ if(BUILD_TESTING)
   # Force tinyxml2 to appear first in the DT_NEEDED entries by using LINK_OPTIONS.
   # TODO: Remove this after the following is resolved and the next ROS sync
   # https://github.com/pal-robotics/mujoco_vendor/issues/2
-  target_link_options(test_external_wrench_plugin PUBLIC
-    "LINKER:--push-state,--no-as-needed"
-    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-    "LINKER:--pop-state"
-  )
+  if(NOT APPLE)
+    target_link_options(test_external_wrench_plugin PUBLIC
+      "LINKER:--push-state,--no-as-needed"
+      "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+      "LINKER:--pop-state"
+    )
+  endif()
 
   ament_add_gtest(test_free_joint_state_publisher_plugin
     test/test_free_joint_state_publisher_plugin.cpp
@@ -128,11 +144,13 @@ if(BUILD_TESTING)
     mujoco_ros2_control_plugins_impl
     ${mujoco_ros2_control_msgs_TARGETS}
   )
-  target_link_options(test_free_joint_state_publisher_plugin PUBLIC
-    "LINKER:--push-state,--no-as-needed"
-    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-    "LINKER:--pop-state"
-  )
+  if(NOT APPLE)
+    target_link_options(test_free_joint_state_publisher_plugin PUBLIC
+      "LINKER:--push-state,--no-as-needed"
+      "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+      "LINKER:--pop-state"
+    )
+  endif()
 
   ament_add_gtest(test_camera_plugin
     test/test_camera_plugin.cpp
@@ -145,11 +163,13 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
     ${std_srvs_TARGETS}
   )
-  target_link_options(test_camera_plugin PUBLIC
-    "LINKER:--push-state,--no-as-needed"
-    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-    "LINKER:--pop-state"
-  )
+  if(NOT APPLE)
+    target_link_options(test_camera_plugin PUBLIC
+      "LINKER:--push-state,--no-as-needed"
+      "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+      "LINKER:--pop-state"
+    )
+  endif()
 
   ament_add_gtest(test_3d_lidar_plugin
     test/test_3d_lidar_plugin.cpp
@@ -162,11 +182,13 @@ if(BUILD_TESTING)
     ${sensor_msgs_TARGETS}
     ament_index_cpp::ament_index_cpp
   )
-  target_link_options(test_3d_lidar_plugin PUBLIC
-    "LINKER:--push-state,--no-as-needed"
-    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-    "LINKER:--pop-state"
-  )
+  if(NOT APPLE)
+    target_link_options(test_3d_lidar_plugin PUBLIC
+      "LINKER:--push-state,--no-as-needed"
+      "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+      "LINKER:--pop-state"
+    )
+  endif()
 
   ament_add_gtest(test_base_velocity_plugin
     test/test_base_velocity_plugin.cpp
@@ -178,11 +200,13 @@ if(BUILD_TESTING)
     mujoco_ros2_control_plugins_impl
     ${geometry_msgs_TARGETS}
   )
-  target_link_options(test_base_velocity_plugin PUBLIC
-    "LINKER:--push-state,--no-as-needed"
-    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-    "LINKER:--pop-state"
-  )
+  if(NOT APPLE)
+    target_link_options(test_base_velocity_plugin PUBLIC
+      "LINKER:--push-state,--no-as-needed"
+      "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+      "LINKER:--pop-state"
+    )
+  endif()
 
   ament_add_gtest(test_fts_grav_comp_plugin
     test/test_fts_grav_comp_plugin.cpp
@@ -195,11 +219,13 @@ if(BUILD_TESTING)
     ${geometry_msgs_TARGETS}
     ${std_srvs_TARGETS}
   )
-  target_link_options(test_fts_grav_comp_plugin PUBLIC
-    "LINKER:--push-state,--no-as-needed"
-    "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
-    "LINKER:--pop-state"
-  )
+  if(NOT APPLE)
+    target_link_options(test_fts_grav_comp_plugin PUBLIC
+      "LINKER:--push-state,--no-as-needed"
+      "$<TARGET_LINKER_FILE:tinyxml2::tinyxml2>"
+      "LINKER:--pop-state"
+    )
+  endif()
 endif()
 
 # Install include directory

@@ -20,6 +20,7 @@
 #include "mujoco_ros2_control/mujoco_simulation.hpp"
 #include "array_safety.h"
 #include "mujoco_ros2_control/sim_display_text.hpp"
+#include "mujoco_ros2_control/ui_main_thread.hpp"
 #include "render_loop_exit.hpp"
 
 #include <dlfcn.h>
@@ -250,7 +251,7 @@ static void loadPluginsFromDirectory(const std::string& plugin_dir)
     }
 
     const auto& path = entry.path();
-    if (path.extension() != ".so")
+    if (path.extension() != ".so" && path.extension() != ".dylib")
     {
       continue;
     }
@@ -608,7 +609,7 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
   else
   {
     // Launch the UI loop in the background
-    ui_thread_ = std::thread([this, sim_ready]() {
+    auto ui = [this, sim_ready]() {
       sim_ = std::make_unique<mj::Simulate>(std::make_unique<ROS2ControlGlfwAdapter>(keyboard_step_requested_), &cam_,
                                             &opt_, &pert_,
                                             /* is_passive = */ false);
@@ -640,9 +641,12 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
         glfwSetWindowIcon(glfwGetCurrentContext(), 1, &icon);
       }
 
-      // Set glfw window size to max size of the primary monitor
+#ifndef __APPLE__
+      // Set glfw window size to max size of the primary monitor.
+      // Not on macOS: Cocoa runs the resize callback at once, before the render loop is ready, and it crashes.
       const GLFWvidmode* mode = glfwGetVideoMode(glfwGetPrimaryMonitor());
       glfwSetWindowSize(glfwGetCurrentContext(), mode->width, mode->height);
+#endif
 
       // Hide UI panels programmatically
       sim_->ui0_enable = false;  // Hide left panel
@@ -660,7 +664,18 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
       {
         RCLCPP_INFO(get_logger(), "MuJoCo rendering window closed; shut down its ROS context.");
       }
-    });
+    };
+#ifdef __APPLE__
+    ui_done_ = ui_main_thread::post(ui);
+    if (!ui_done_.valid())
+    {
+      RCLCPP_FATAL(get_logger(), "The MuJoCo viewer needs the main thread on macOS: use the ros2_control_node of "
+                                 "mujoco_ros2_control, or run headless.");
+      return false;
+    }
+#else
+    ui_thread_ = std::thread(ui);
+#endif
   }
 
   if (sim_ready_future.wait_for(10s) == std::future_status::timeout)
@@ -669,6 +684,18 @@ bool MujocoSimulation::initialize(rclcpp::Node::SharedPtr node, const std::strin
     return false;
   }
   RCLCPP_INFO(get_logger(), "Sim ready, continuing initialization...");
+#ifdef __APPLE__
+  if (!headless_)
+  {
+    // The render loop holds the main thread, so it must end for the process to exit.
+    auto context = node_->get_node_base_interface()->get_context();
+    ui_shutdown_callback_ = context->add_on_shutdown_callback([this]() { sim_->exitrequest.store(true); });
+    if (!context->is_valid())
+    {
+      sim_->exitrequest.store(true);
+    }
+  }
+#endif
 
   // We maintain a pointer to the mutex so that we can lock from here, too.
   // Is this a terrible idea? Maybe, but it lets us use their libraries as is...
@@ -910,6 +937,16 @@ void MujocoSimulation::shutdown()
     {
       ui_thread_.join();
     }
+#ifdef __APPLE__
+    if (ui_done_.valid())
+    {
+      node_->get_node_base_interface()->get_context()->remove_on_shutdown_callback(ui_shutdown_callback_);
+      if (!ui_main_thread::on_main_thread())
+      {
+        ui_done_.wait();
+      }
+    }
+#endif
   }
 }
 
@@ -1636,7 +1673,7 @@ void MujocoSimulation::physics_loop()
                    currentCPU - startCPU < Seconds(refreshTime))
             {
               // measure slowdown before first step
-              if (!measured && elapsedSim)
+              if (!measured && elapsedSim != 0.0)
               {
                 sim_->measured_slowdown =
                     static_cast<float>(std::chrono::duration<double>(elapsedCPU).count() / elapsedSim);

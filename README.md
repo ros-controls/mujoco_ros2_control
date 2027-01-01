@@ -48,6 +48,9 @@ or install prebuilt binaries (if available for your distribution).
   ros2 launch mujoco_ros2_control_demos demo.launch.py
   ```
 
+  On macOS (Apple Silicon), build from source. Cameras render through CGL. The viewer needs the
+  `ros2_control_node` of this package, because macOS allows windows only on the main thread.
+
 - Install prebuilt binaries (if available)
 
   If your ROS 2 distribution or your OS package index provides prebuilt

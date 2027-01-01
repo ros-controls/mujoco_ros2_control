@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "heartbeat_publisher_plugin.hpp"
+#include <cinttypes>
+
 #include <pluginlib/class_list_macros.hpp>
+#include "heartbeat_publisher_plugin.hpp"
 
 namespace mujoco_ros2_control_plugins
 {
@@ -50,7 +52,7 @@ void HeartbeatPublisherPlugin::update_write(const mjModel* /*model*/, mjData* da
 
     heartbeat_publisher_->publish(message);
 
-    RCLCPP_DEBUG(logger_, "Published heartbeat #%lu at simulation time %.3f", message_count_, data->time);
+    RCLCPP_DEBUG(logger_, "Published heartbeat #%" PRIu64 " at simulation time %.3f", message_count_, data->time);
 
     message_count_++;
     last_publish_time_ = current_time;
@@ -59,7 +61,7 @@ void HeartbeatPublisherPlugin::update_write(const mjModel* /*model*/, mjData* da
 
 void HeartbeatPublisherPlugin::cleanup()
 {
-  RCLCPP_INFO(logger_, "HeartbeatPublisherPlugin cleanup. Published %lu messages total.", message_count_);
+  RCLCPP_INFO(logger_, "HeartbeatPublisherPlugin cleanup. Published %" PRIu64 " messages total.", message_count_);
 
   heartbeat_publisher_.reset();
   node_.reset();

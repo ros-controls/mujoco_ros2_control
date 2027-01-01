@@ -50,6 +50,11 @@ bool CameraPlugin::init(rclcpp::Node::SharedPtr node, const mjModel* model, mjDa
   }
 
   // Start the rendering thread process
+#ifdef __APPLE__
+  // GLFW needs the main thread on macOS, so always render offscreen (CGL, see apple_stub).
+  static_cast<void>(glfw_init_fn);
+  use_egl_ = true;
+#else
   // Try GLFW first, fall back to EGL for headless environments
   if (glfw_init_fn())
   {
@@ -60,6 +65,7 @@ bool CameraPlugin::init(rclcpp::Node::SharedPtr node, const mjModel* model, mjDa
     RCLCPP_WARN(node_->get_logger(), "Failed to initialize GLFW. Attempting EGL for headless rendering.");
     use_egl_ = true;
   }
+#endif
   rendering_thread_ = std::thread(&CameraPlugin::update_loop, this);
   return true;
 }
@@ -462,7 +468,11 @@ void CameraPlugin::update_loop()
   }
 
   // Determine rendering backend name for logging
+#ifdef __APPLE__
+  const char* backend = "CGL";
+#else
   const char* backend = use_egl_ ? "EGL" : "GLFW";
+#endif
 
   // Initialization of the context and data structures has to happen in the rendering thread
   RCLCPP_INFO(node_->get_logger(), "Initializing rendering for cameras (using %s)", backend);
@@ -557,6 +567,29 @@ void CameraPlugin::update_cameras()
   {
     return;
   }
+
+#ifdef __APPLE__
+  // CGL crashes on GL calls without a current context, and trigger_update() renders on the caller's thread.
+  if (!egl_context_)
+  {
+    return;
+  }
+  const struct CurrentContext
+  {
+    CGLContextObj context;
+    CGLContextObj previous = CGLGetCurrentContext();
+    explicit CurrentContext(CGLContextObj c) : context(c)
+    {
+      CGLLockContext(context);  // one thread renders at a time
+      CGLSetCurrentContext(context);
+    }
+    ~CurrentContext()
+    {
+      CGLSetCurrentContext(previous);
+      CGLUnlockContext(context);
+    }
+  } current_context(egl_context_);
+#endif
 
   // Rendering is done offscreen using the data snapshot taken in `update_write`.
   mjr_setBuffer(mjFB_OFFSCREEN, &mjr_con_);

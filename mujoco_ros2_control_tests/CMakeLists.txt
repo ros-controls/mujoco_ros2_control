@@ -4,6 +4,10 @@ project(mujoco_ros2_control_tests)
 
 find_package(ros2_control_cmake REQUIRED)
 set_compiler_options()
+if(APPLE)
+  # size_t is unsigned long here too, but clang also flags the int conversions GCC lets pass.
+  add_compile_options(-Wno-error=sign-conversion)
+endif()
 export_windows_symbols()
 
 find_package(ament_cmake REQUIRED)
