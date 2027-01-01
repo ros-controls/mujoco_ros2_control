@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <errno.h>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -22,6 +21,8 @@
 #include <controller_manager/controller_manager.hpp>
 #include <rclcpp/executors.hpp>
 #include <realtime_tools/realtime_helpers.hpp>
+
+#include "mujoco_ros2_control/realtime_utils.hpp"
 
 using namespace std::chrono_literals;
 
@@ -72,16 +73,12 @@ int main(int argc, char ** argv)
   }
 
   RCLCPP_INFO(cm->get_logger(), "update rate is %d Hz", cm->get_update_rate());
-  const bool manage_overruns = cm->get_parameter_or<bool>("overruns.manage", true);
+  const bool manage_overruns = cm->get_parameter_or<bool>("overruns.manage", false);
   RCLCPP_INFO(
     cm->get_logger(), "Overruns handling is : %s", manage_overruns ? "enabled" : "disabled");
-  const int thread_priority = cm->get_parameter_or<int>("thread_priority", kSchedPriority);
-  RCLCPP_INFO(
-    cm->get_logger(), "Spawning %s RT thread with scheduler priority: %d", cm->get_name(),
-    thread_priority);
 
   std::thread cm_thread(
-    [cm, thread_priority, use_sim_time, manage_overruns]()
+    [cm, use_sim_time, manage_overruns]()
     {
       // portable function that gets now from the cm on humble or later appropriately
       auto get_cm_now = [](const auto& ctrl_mgr) -> rclcpp::Time {
@@ -92,45 +89,8 @@ int main(int argc, char ** argv)
 #endif
       };
 
-      rclcpp::Parameter cpu_affinity_param;
-      if (cm->get_parameter("cpu_affinity", cpu_affinity_param))
-      {
-        std::vector<int> cpus = {};
-        if (cpu_affinity_param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER)
-        {
-          cpus = {static_cast<int>(cpu_affinity_param.as_int())};
-        }
-        else if (cpu_affinity_param.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER_ARRAY)
-        {
-          const auto cpu_affinity_param_array = cpu_affinity_param.as_integer_array();
-          std::for_each(
-            cpu_affinity_param_array.begin(), cpu_affinity_param_array.end(),
-            [&cpus](int cpu) { cpus.push_back(static_cast<int>(cpu)); });
-        }
-        const auto affinity_result = realtime_tools::set_current_thread_affinity(cpus);
-        if (!affinity_result.first)
-        {
-          RCLCPP_WARN(
-            cm->get_logger(), "Unable to set the CPU affinity : '%s'",
-            affinity_result.second.c_str());
-        }
-      }
-
-      if (!realtime_tools::configure_sched_fifo(thread_priority))
-      {
-        RCLCPP_WARN(
-          cm->get_logger(),
-          "Could not enable FIFO RT scheduling policy: with error number <%i>(%s). See "
-          "[https://control.ros.org/master/doc/ros2_control/controller_manager/doc/userdoc.html] "
-          "for details on how to enable realtime scheduling.",
-          errno, strerror(errno));
-      }
-      else
-      {
-        RCLCPP_INFO(
-          cm->get_logger(), "Successful set up FIFO RT scheduling policy with priority %i.",
-          thread_priority);
-      }
+      mujoco_ros2_control::apply_realtime_thread_settings(cm, kSchedPriority,
+                                                          "controller manager read/update/write thread");
 
       // CHANGED FROM UPSTREAM
       // We must wait for the clock to be running, which requires the simulation to have started so that the
@@ -167,6 +127,16 @@ int main(int argc, char ** argv)
         // wait until we hit the end of the period
         if (use_sim_time)
         {
+          // Sim-time equivalent of the overrun check: flags the loop missing its sim-time cadence.
+          const double measured_period_ms = measured_period.seconds() * 1000.0;
+          const double nominal_period_ms = std::chrono::duration<double, std::milli>(period).count();
+          if (manage_overruns && measured_period_ms > 1.5 * nominal_period_ms)
+          {
+            RCLCPP_WARN_THROTTLE(cm->get_logger(), *cm->get_clock(), 1000,
+                                "Control loop cycle took %.2f ms (sim-time, ~%.1fx nominal %.3f ms)",
+                                measured_period_ms, measured_period_ms / nominal_period_ms, nominal_period_ms);
+          }
+
           try
           {
             // `sleep_until` may throw if sim time stops (e.g., simulation shutdown).
